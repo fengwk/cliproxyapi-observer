@@ -10,9 +10,6 @@ plugins:
       enabled: true
       # 相对路径以 CPA 工作目录解析。必须使用新库，不迁移或删除旧数据库。
       db: "data/cliproxyapi-observer-v2.db"
-      # 可选，默认 true。不使用 requestBody 价格条件和请求体采集时可设为 false，
-      # 让宿主（schema >=7）不再发送请求体以降低大请求的峰值内存。
-      # inspect_request_body: false
 # 首次启动后：管理面板 Observer -> 管理密钥登录 -> Key 管理 -> 创建新客户端 Key。
 # 采集/保留期/定价由插件设置页管理，不是宿主 YAML 字段。
-# 独占客户端认证：CPA 内置 Key 不能复用。请勿在繁忙时热更新插件。
+# CPA 原生 Key 继续走宿主认证，不计入 Observer 账本。请勿在繁忙时热更新插件。

@@ -1,6 +1,6 @@
 # Observer 当前开发实现说明
 
-本文件描述 v1.3.0 当前实现；`REFACTOR-next.md` 是历史需求设计，
+本文件描述 v1.3.1 当前实现；`REFACTOR-next.md` 是历史需求设计，
 v0.6/v0.7/v0.8 发布说明保留各版本历史行为。当前采用最小非独占认证共存，
 详见 [认证与模型权限](model-policy.md)，不接管 CPA 的原生凭据或实时令牌。
 
@@ -154,7 +154,7 @@ field 为 `model|key_id|provider|auth_index`，返回
   off 限制全部历史内容读取；headers 模式从不返回旧正文。WebSocket 详情始终显示不支持采集。
 - `/health` 增加内容预算/压缩字节数、可回收空间、按原因丢弃、计数起点、
   最近维护结果和维护错误；`responses_websocket` 表明宿主是否允许 Observer Key 完成握手；
-  `request_body_inspection` 与 `request_body_omission` 表明是否接收请求体、宿主是否省略用不到的请求体。
+  `request_body_omission` 表明宿主能否同时省略前端鉴权和 after-auth 的请求体，不影响 before-auth。
   诊断丢弃不等于账单丢失。
   `/compact` 无活跃请求且采集队列空闲时执行；维护中新受管生成可重试 503。
   物理文件回收不等于磁盘安全擦除，不承诺替换后同步失败可以自动回滚。
@@ -183,7 +183,7 @@ preview、Snapshot、Quote 使用同一个 resolver；完整定义、原因/候�
 2. 备份**整个数据目录**与匹配旧插件二进制，并核实可读取。
    不要在线普通复制正在写入的 bbolt 文件。
 3. 确认采用认证共存策略，且 CPA/Observer 使用不同凭据。
-4. v1.3.0 继续使用 **schema3 / `observer_features=4`**。从 v1.0.0–v1.0.4 升级无需重建库，
+4. v1.3.1 继续使用 **schema3 / `observer_features=4`**。从 v1.0.0–v1.0.4 升级无需重建库，
    但新版打开后旧版会拒绝该库。schema2 及更早数据库仍被明确拒绝，不迁移、不双读、
    不就地补价；仅从这些旧版升级时需安排新数据库路径并重新创建 Key 与价格配置。
    发布过程不自动删除、覆盖或修改生产数据库。

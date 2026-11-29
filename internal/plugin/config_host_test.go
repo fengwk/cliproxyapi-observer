@@ -14,7 +14,10 @@ func TestHostInjectedConfiguration(t *testing.T) {
 			t.Fatalf("host config rejected: %+v %v", c, err)
 		}
 	}
-	for _, raw := range []string{"priority: false", "priority: 1.5", "store: bad", "capture-bodies: true"} {
+	for _, raw := range []string{
+		"priority: false", "priority: 1.5", "store: bad", "capture-bodies: true",
+		"inspect_request_body: true", "inspect_request_body: false",
+	} {
 		if _, err := parseConfig([]byte(raw)); err == nil {
 			t.Fatalf("invalid product/host field accepted: %q", raw)
 		}

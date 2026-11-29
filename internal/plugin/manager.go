@@ -24,23 +24,18 @@ import (
 type Config struct {
 	Enabled bool   `yaml:"enabled"`
 	DB      string `yaml:"db"`
-	// InspectRequestBody keeps request bodies available to requestBody price
-	// conditions and body capture. Disabling it asks hosts that support it to
-	// stop sending them, and makes Observer ignore them on hosts that do not.
-	InspectRequestBody bool `yaml:"inspect_request_body"`
 }
 
 func parseConfig(raw []byte) (Config, error) {
-	c := Config{Enabled: true, DB: "data/cliproxyapi-observer-v2.db", InspectRequestBody: true}
+	c := Config{Enabled: true, DB: "data/cliproxyapi-observer-v2.db"}
 	// CPA injects priority and retains store provenance in lifecycle YAML.
 	// They belong to the host, not to Observer settings or data compatibility.
 	wire := struct {
-		Enabled            bool      `yaml:"enabled"`
-		DB                 string    `yaml:"db"`
-		InspectRequestBody bool      `yaml:"inspect_request_body"`
-		Priority           int       `yaml:"priority"`
-		Store              yaml.Node `yaml:"store"`
-	}{Enabled: c.Enabled, DB: c.DB, InspectRequestBody: c.InspectRequestBody}
+		Enabled  bool      `yaml:"enabled"`
+		DB       string    `yaml:"db"`
+		Priority int       `yaml:"priority"`
+		Store    yaml.Node `yaml:"store"`
+	}{Enabled: c.Enabled, DB: c.DB}
 	d := yaml.NewDecoder(bytes.NewReader(raw))
 	d.KnownFields(true)
 	if len(bytes.TrimSpace(raw)) > 0 {
@@ -59,7 +54,6 @@ func parseConfig(raw []byte) (Config, error) {
 			}
 			if key.Kind != yaml.ScalarNode || value.Kind != yaml.ScalarNode ||
 				(key.Value == "enabled" && value.Tag != "!!bool") ||
-				(key.Value == "inspect_request_body" && value.Tag != "!!bool") ||
 				(key.Value == "priority" && value.Tag != "!!int") ||
 				(key.Value == "db" && value.Tag != "!!str") {
 				return c, engine.ErrInvalid
@@ -72,7 +66,7 @@ func parseConfig(raw []byte) (Config, error) {
 		if err := d.Decode(&extra); err != io.EOF {
 			return c, engine.ErrInvalid
 		}
-		c.Enabled, c.DB, c.InspectRequestBody = wire.Enabled, wire.DB, wire.InspectRequestBody
+		c.Enabled, c.DB = wire.Enabled, wire.DB
 	}
 	if strings.TrimSpace(c.DB) == "" || strings.ContainsRune(c.DB, 0) {
 		return c, engine.ErrInvalid
@@ -166,7 +160,7 @@ func (m *Manager) HandleCall(method string, raw []byte) (out []byte, err error) 
 		}
 		if m.configured && c == m.cfg && (m.store != nil || !c.Enabled) {
 			m.hostSchemaVersion = r.SchemaVersion
-			return okEnvelope(registrationResponse(r.SchemaVersion, c.InspectRequestBody))
+			return okEnvelope(registrationResponse(r.SchemaVersion))
 		}
 		if m.store != nil {
 			h := m.store.Health()
@@ -192,7 +186,7 @@ func (m *Manager) HandleCall(method string, raw []byte) (out []byte, err error) 
 		m.cfg = c
 		m.hostSchemaVersion = r.SchemaVersion
 		m.configured = true
-		return okEnvelope(registrationResponse(r.SchemaVersion, c.InspectRequestBody))
+		return okEnvelope(registrationResponse(r.SchemaVersion))
 	case pluginabi.MethodPluginQuiesce, pluginabi.MethodPluginShutdown:
 		m.lifeMu.Lock()
 		defer m.lifeMu.Unlock()
@@ -537,23 +531,20 @@ func (m *Manager) before(raw []byte) (out []byte, err error) {
 	// The exact supported operation, not a generic Generate flag, owns
 	// admission. Count helpers were returned above. A misleading false flag on
 	// a real generation route must never bypass quotas or concurrency.
-	body := requestBody{Inspected: true}
-	if e == nil {
-		if r.RequestID == "" {
-			return okEnvelope(denied(400))
-		}
-		body = m.requestBodyLocked(r.Body)
-		// The snapshot reads the host buffer and is finished when this returns.
-		e = m.store.AdmitWithBodyReader(engine.Admission{RequestID: r.RequestID, TraceID: r.TraceID, KeyID: id, Model: model, At: m.now(), Websocket: websocket}, body.Snapshot, body.Size)
-		if e == nil {
-			m.admitted.Store(r.RequestID, id)
-		}
-	}
 	if e != nil {
 		return okEnvelope(deniedFor(e))
 	}
+	if r.RequestID == "" {
+		return okEnvelope(denied(400))
+	}
+	body := m.requestBodyLocked(r.Body)
+	// The snapshot reads the host buffer and is finished when this returns.
+	if err := m.store.AdmitWithBodyReader(engine.Admission{RequestID: r.RequestID, TraceID: r.TraceID, KeyID: id, Model: model, At: m.now(), Websocket: websocket}, body.Snapshot, body.Size); err != nil {
+		return okEnvelope(deniedFor(err))
+	}
+	m.admitted.Store(r.RequestID, id)
 	if !websocket {
-		m.store.Capture(engine.CaptureInput{RequestID: r.RequestID, TraceID: r.TraceID, KeyID: id, Headers: r.Headers, Body: body.Capture, BodyOwned: true, BodyBytes: int64(body.Size), NoBody: !body.Inspected, At: m.now()})
+		m.store.Capture(engine.CaptureInput{RequestID: r.RequestID, TraceID: r.TraceID, KeyID: id, Headers: r.Headers, Body: body.Capture, BodyOwned: true, BodyBytes: int64(body.Size), At: m.now()})
 	}
 	return okEnvelope(pluginapi.RequestInterceptResponse{})
 }

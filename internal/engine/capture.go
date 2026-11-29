@@ -359,9 +359,7 @@ func (s *Store) Capture(v CaptureInput) bool {
 	v.Headers = headers
 	v.headersRedact = headersRedact
 	v.headersTooWide = headersTooWide
-	if mode == CaptureModeHeaders || v.NoBody {
-		// A caller without bodies can only offer headers, whatever the mode.
-		v.mode = CaptureModeHeaders
+	if mode == CaptureModeHeaders {
 		v.Body = nil
 	} else if v.originalBytes > int64(s.settings.MaxBodyBytes) {
 		v.bodyTooLarge = true

@@ -27,29 +27,6 @@ func TestCaptureWithheldBodyRecordsTooLarge(t *testing.T) {
 	}
 }
 
-// A caller that never receives bodies is captured as headers only in every
-// mode: the body is disabled rather than reported as malformed, and nothing is
-// counted as a drop.
-func TestCaptureWithoutBodiesKeepsHeaders(t *testing.T) {
-	s, now, _ := fixture(t)
-	k, _ := key(t, s, KeySpec{Enabled: true})
-	configureCapture(t, s, CaptureModeHeadersAndBody, nil)
-	if !s.Capture(CaptureInput{RequestID: "nobody", TraceID: "nobody", KeyID: k.ID, Headers: http.Header{"Accept": {"application/json"}}, NoBody: true, At: *now}) {
-		t.Fatal("capture rejected")
-	}
-	drainCapture(s)
-	must(t, s.RecordUsage(usageFor(k, "nobody-exec", "nobody", *now)))
-	d, e := s.Detail("nobody-exec")
-	must(t, e)
-	if d.HeadersStatus != captureStatusAvailable || d.BodyStatus != captureStatusDisabled || d.CaptureStatus != captureStatusAvailable ||
-		string(d.Body) != "null" || d.Headers.Get("Accept") != "application/json" || d.OriginalBytes != 0 {
-		t.Fatal(d)
-	}
-	if h := s.Health(); h.DroppedCaptures != 0 {
-		t.Fatalf("headers-only capture counted drops: %v", h.CaptureDrops)
-	}
-}
-
 // Each consumer has its own limit, so a caller streams a body only for
 // conditions that can read it and copies one only for capture that can keep
 // it. Zero means the caller can skip that work entirely.

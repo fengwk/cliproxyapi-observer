@@ -1,4 +1,4 @@
-# Observer v1.3.0
+# Observer v1.3.1
 
 认证采用最小侵入的非独占共存：CPA 凭据保留原生行为，Observer 仅管理自己支持的
 调用，不是全路由安全网关。范围见 [认证与模型权限](docs/model-policy.md)。
@@ -19,7 +19,8 @@ Responses WebSocket 另要求宿主报告的 schema version **≥7**（首个支
 旧库只存哈希的密钥无法还原明文，重新生成后才可在列表查看；不会拿内部 ID 冒充。
 升级前请备份，安排停流维护；发布不会自动修改生产配置或删除旧数据库。
 当前能力、API、SDK 限制和安全升级/回退步骤见 [重构说明](docs/reconstruction.md)。
-大请求体内存优化与 `inspect_request_body` 见 [v1.3.0 发布说明](docs/release-notes-v1.3.0.md)；
+移除 `inspect_request_body` 见 [v1.3.1 发布说明](docs/release-notes-v1.3.1.md)；
+大请求体内存优化见 [v1.3.0 发布说明](docs/release-notes-v1.3.0.md)；
 Responses WebSocket、额度错误码和 SDK 升级见 [v1.2.0 发布说明](docs/release-notes-v1.2.0.md)；
 UI 路由归一化冲突与配置热更新告警修复见 [v1.1.4 发布说明](docs/release-notes-v1.1.4.md)；
 Claude 思考用量细分与零费用修复、最新 SDK 适配见 [v1.1.1 发布说明](docs/release-notes-v1.1.1.md)；
@@ -48,13 +49,9 @@ plugins:
     cliproxyapi-observer:
       enabled: true
       db: "data/cliproxyapi-observer-v2.db"
-      # 可选，默认 true。false 时宿主（schema ≥7）不再把请求体发给 Observer，
-      # 大请求的峰值内存回到无插件水平；requestBody 价格条件与请求体采集随之失效。
-      inspect_request_body: true
 ```
 
-不使用 requestBody 价格条件和请求体采集时，建议设为 `false`。取舍、各宿主版本的差异和实测数据见
-[大请求体与内存](docs/request-body-memory.md)。
+从 v1.3.0 升级时，如果配置里写过 `inspect_request_body`，请先删除该项；v1.3.1 不接受该字段。
 
 在 CPA 插件商店刷新、搜索 **Observer** 并安装。源不固定版本，安装器读取正式 GitHub
 Release 并校验归档；正式平台为 **Linux amd64、Linux arm64、macOS arm64**。
@@ -321,7 +318,7 @@ python3 scripts/test_publish_release.py
 浏览器入口见 [现有说明](internal/web/browser/README.md)，使用本地假数据和实际 Chrome，
 CI 上传报告及截图。`make build` 验证本机 c-shared；发布矩阵仍构建三个平台。
 版本通过 `internal/plugin.Version` ldflags 注入，正式版本来自 tag，开发构建为
-`1.3.0-dev+<commit>`，不取 SDK 版本。
+`1.3.1-dev+<commit>`，不取 SDK 版本。
 
 现有依赖维护策略保留：仅白名单 Go/官方 Actions 纯版本升级可经完整 CI 后自动合并，
 普通功能合并不会触发自动发版；不可变发布器校验源码、三个平台归档与校验和，

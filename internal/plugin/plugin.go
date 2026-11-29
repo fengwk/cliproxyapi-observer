@@ -13,13 +13,12 @@ const GitHubRepository = "https://github.com/fengwk/cliproxyapi-observer"
 const AuthIdentifier = "observer"
 const AccessProvider = "plugin:" + PluginID + ":" + AuthIdentifier
 
-var Version = "1.3.0"
+var Version = "1.3.1"
 
 func Metadata() pluginapi.Metadata {
 	return pluginapi.Metadata{Name: PluginName, Version: Version, Author: "fengwk", GitHubRepository: GitHubRepository, ConfigFields: []pluginapi.ConfigField{
 		{Name: "enabled", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Enable client Key authentication and accounting (default true)."},
 		{Name: "db", Type: pluginapi.ConfigFieldTypeString, Description: "Database path (default data/cliproxyapi-observer-v2.db)."},
-		{Name: "inspect_request_body", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Receive request bodies for requestBody price conditions and body capture (default true). false asks CPA v8.0.44+ to stop sending them, which removes the per-request body encoding and copy; both features then see no body."},
 	}}
 }
 
@@ -48,7 +47,7 @@ const (
 // registrationResponse declares the capabilities for one host. Hosts below
 // interceptorOmitHostSchema keep the original schema 6 declaration and receive
 // every body, so Observer stays compatible with them.
-func registrationResponse(hostSchema uint32, inspectBody bool) registration {
+func registrationResponse(hostSchema uint32) registration {
 	// FrontendAuthProviderExclusive is intentionally absent: native CPA Keys and
 	// other plugins must stay in the host authentication chain.
 	caps := map[string]bool{"frontend_auth_provider": true, "request_interceptor": true, "request_lifecycle_plugin": true, "usage_plugin": true, "management_api": true}
@@ -57,11 +56,8 @@ func registrationResponse(hostSchema uint32, inspectBody bool) registration {
 	}
 	// The after-auth hook does nothing, and authentication reads headers and
 	// query only, so the host must not read, encode and copy the body for them.
-	// The before-auth hook still gets it while body inspection is on.
+	// The before-auth hook needs the body for conditional pricing and capture.
 	caps["request_interceptor_omit_body_after"] = true
-	if !inspectBody {
-		caps["request_interceptor_omit_body_before"] = true
-	}
 	if hostSchema >= frontendAuthOmitHostSchema {
 		caps["frontend_auth_provider_omit_body"] = true
 	}

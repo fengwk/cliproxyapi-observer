@@ -210,8 +210,6 @@ type hostOptions struct {
 	// MaxRequestBodyBytes sets the host's server.max-request-body-bytes; zero
 	// keeps the host default of no limit.
 	MaxRequestBodyBytes int64
-	// NoBodyInspection runs the plugin with inspect_request_body: false.
-	NoBodyInspection bool
 }
 
 func defaultHostOptions() hostOptions { return hostOptions{} }
@@ -378,10 +376,6 @@ func hostConfig(port int, authDir, pluginsDir, mockURL string, opts hostOptions)
            max: 4096
 `, opts.ClaudeURL, claudeUpstreamKey, claudeUpstreamModel, claudeModelName)
 	}
-	pluginOptions := ""
-	if opts.NoBodyInspection {
-		pluginOptions = "\n      inspect_request_body: false"
-	}
 	bodyLimit := ""
 	if opts.MaxRequestBodyBytes > 0 {
 		bodyLimit = fmt.Sprintf("\n  max-request-body-bytes: %d", opts.MaxRequestBodyBytes)
@@ -420,8 +414,8 @@ plugins:
   dir: %q
   configs:
     %s:
-      enabled: true%s
-`, port, bodyLimit, mgmtKey, nativeKeys, authDir, compatProviderName, mockURL+"/v1", upstreamKey, extraKey, upstreamModel, modelName, upstreamModelTwo, modelNameTwo, geminiSection, claudeSection, !opts.PluginDisabled, pluginsDir, pluginID, pluginOptions))
+      enabled: true
+`, port, bodyLimit, mgmtKey, nativeKeys, authDir, compatProviderName, mockURL+"/v1", upstreamKey, extraKey, upstreamModel, modelName, upstreamModelTwo, modelNameTwo, geminiSection, claudeSection, !opts.PluginDisabled, pluginsDir, pluginID))
 }
 
 // hostEnv builds a minimal environment that cannot inherit production CPA

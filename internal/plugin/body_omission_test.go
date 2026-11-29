@@ -23,12 +23,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-var bodyOmissionCapabilities = []string{
-	"frontend_auth_provider_omit_body",
-	"request_interceptor_omit_body_after",
-	"request_interceptor_omit_body_before",
-}
-
 func mustJSON(t *testing.T, v any) []byte {
 	t.Helper()
 	raw, err := json.Marshal(v)
@@ -40,11 +34,11 @@ func mustJSON(t *testing.T, v any) []byte {
 
 // registeredManager registers a fresh manager the way a host of that schema
 // would and returns what Observer declared.
-func registeredManager(t *testing.T, schema uint32, config string) (*Manager, registration) {
+func registeredManager(t *testing.T, schema uint32) (*Manager, registration) {
 	t.Helper()
 	m := NewManager(nil)
 	var reg registration
-	cfg := config + "db: " + filepath.Join(t.TempDir(), "observer.db")
+	cfg := "db: " + filepath.Join(t.TempDir(), "observer.db")
 	if err := json.Unmarshal(call(t, m, "plugin.register", lifecycleRequest{[]byte(cfg), schema}), &reg); err != nil {
 		t.Fatal(err)
 	}
@@ -52,117 +46,60 @@ func registeredManager(t *testing.T, schema uint32, config string) (*Manager, re
 	return m, reg
 }
 
-// Hosts below schema 7 keep the original declaration. Schema 7 hosts (CPA
-// v8.0.44-v8.0.46) omit interceptor bodies only, so authentication omission is
-// declared from schema 8 on; the before-auth body goes away only when
-// inspection is switched off.
+// Only skip bodies on hooks that do not use them. Before-auth must always
+// receive the body so pricing and capture can use it.
 func TestRegistrationOmitsUnusedBodies(t *testing.T) {
-	const off = "inspect_request_body: false\n"
-	auth, after, before := bodyOmissionCapabilities[0], bodyOmissionCapabilities[1], bodyOmissionCapabilities[2]
 	for _, c := range []struct {
-		name     string
-		schema   uint32
-		config   string
-		want     uint32
-		declared []string
+		hostSchema   uint32
+		pluginSchema uint32
+		omitAfter    bool
+		omitAuth     bool
 	}{
-		{"schema 6 keeps the original declaration", 6, "", 6, nil},
-		{"schema 6 has nothing to omit with inspection off", 6, off, 6, nil},
-		{"schema 7 omits the after-auth body", 7, "", 7, []string{after}},
-		{"schema 7 with inspection off also omits the before-auth body", 7, off, 7, []string{after, before}},
-		{"schema 8 also omits the authentication body", 8, "", 7, []string{auth, after}},
-		{"newest host omits authentication and after-auth bodies", pluginabi.SchemaVersion, "", 7, []string{auth, after}},
-		{"schema 8 with inspection off omits every body", 8, off, 7, []string{auth, after, before}},
+		{6, 6, false, false},
+		{7, 7, true, false},
+		{8, 7, true, true},
+		{pluginabi.SchemaVersion, 7, true, true},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			_, reg := registeredManager(t, c.schema, c.config)
-			if reg.SchemaVersion != c.want || reg.Capabilities["frontend_auth_provider_exclusive"] {
-				t.Fatalf("registration: %+v", reg)
+		t.Run(fmt.Sprint(c.hostSchema), func(t *testing.T) {
+			_, reg := registeredManager(t, c.hostSchema)
+			if reg.SchemaVersion != c.pluginSchema {
+				t.Fatalf("schema version = %d, want %d", reg.SchemaVersion, c.pluginSchema)
 			}
-			for _, name := range []string{"frontend_auth_provider", "request_interceptor", "request_lifecycle_plugin", "usage_plugin", "management_api"} {
-				if !reg.Capabilities[name] {
-					t.Fatalf("%s missing: %+v", name, reg)
-				}
-			}
-			want := map[string]bool{}
-			for _, name := range c.declared {
-				want[name] = true
-			}
-			for _, name := range bodyOmissionCapabilities {
-				if reg.Capabilities[name] != want[name] {
-					t.Fatalf("%s = %v, want %v: %+v", name, reg.Capabilities[name], want[name], reg)
+			for name, want := range map[string]bool{
+				"frontend_auth_provider":               true,
+				"frontend_auth_provider_exclusive":     false,
+				"request_interceptor":                  true,
+				"request_lifecycle_plugin":             true,
+				"usage_plugin":                         true,
+				"management_api":                       true,
+				"frontend_auth_provider_omit_body":     c.omitAuth,
+				"request_interceptor_omit_body_before": false,
+				"request_interceptor_omit_body_after":  c.omitAfter,
+			} {
+				if got := reg.Capabilities[name]; got != want {
+					t.Errorf("%s = %t, want %t", name, got, want)
 				}
 			}
 		})
 	}
 }
 
-// A host config change re-declares the capabilities, so switching inspection
-// takes effect on the next reconfigure without replacing the plugin.
-func TestReconfigureRedeclaresBodyInspection(t *testing.T) {
-	m, reg := registeredManager(t, 7, "")
-	db := m.cfg.DB
-	if reg.Capabilities["request_interceptor_omit_body_before"] {
-		t.Fatal("default registration omitted the before body")
-	}
-	reconfigure := func(config string) registration {
-		t.Helper()
-		var out registration
-		if err := json.Unmarshal(call(t, m, "plugin.reconfigure", lifecycleRequest{[]byte(config + "db: " + db), 7}), &out); err != nil {
-			t.Fatal(err)
-		}
-		return out
-	}
-	if !reconfigure("inspect_request_body: false\n").Capabilities["request_interceptor_omit_body_before"] {
-		t.Fatal("inspection off did not omit the before body")
-	}
-	if reconfigure("").Capabilities["request_interceptor_omit_body_before"] {
-		t.Fatal("inspection back on kept omitting the before body")
-	}
-}
-
-// inspect_request_body must be a real boolean, like every other option.
-func TestInspectRequestBodyConfigIsStrict(t *testing.T) {
+// Health reports full omission support only when both unused bodies are omitted.
+func TestHealthReportsRequestBodyOmission(t *testing.T) {
 	for _, c := range []struct {
-		config string
-		ok     bool
+		schema uint32
 		want   bool
 	}{
-		{"", true, true},
-		{"inspect_request_body: true", true, true},
-		{"inspect_request_body: false", true, false},
-		{"inspect_request_body: 1", false, false},
-		{`inspect_request_body: "false"`, false, false},
-		{"inspect_request_body: [false]", false, false},
+		{6, false},
+		{7, false},
+		{8, true},
+		{pluginabi.SchemaVersion, true},
 	} {
-		got, err := parseConfig([]byte(c.config))
-		if (err == nil) != c.ok || err == nil && got.InspectRequestBody != c.want {
-			t.Errorf("%q: inspect=%v err=%v, want ok=%v inspect=%v", c.config, got.InspectRequestBody, err, c.ok, c.want)
-		}
-	}
-}
-
-// Management health tells an operator whether bodies are inspected and whether
-// the host honors every omission Observer declares (schema 8+).
-func TestHealthReportsRequestBodyHandling(t *testing.T) {
-	for _, c := range []struct {
-		schema   uint32
-		config   string
-		inspect  bool
-		omission bool
-	}{
-		{6, "", true, false},
-		{6, "inspect_request_body: false\n", false, false},
-		{7, "", true, false},
-		{8, "", true, true},
-		{8, "inspect_request_body: false\n", false, true},
-		{pluginabi.SchemaVersion, "", true, true},
-	} {
-		m, _ := registeredManager(t, c.schema, c.config)
+		m, _ := registeredManager(t, c.schema)
 		var health healthResponse
 		response := m.serveHealth()
-		if json.Unmarshal(response.Body, &health) != nil || health.RequestBodyInspection != c.inspect || health.RequestBodyOmission != c.omission {
-			t.Fatalf("schema %d %q health: %s", c.schema, c.config, response.Body)
+		if json.Unmarshal(response.Body, &health) != nil || health.RequestBodyOmission != c.want {
+			t.Fatalf("schema %d health: %s", c.schema, response.Body)
 		}
 	}
 }
@@ -321,8 +258,7 @@ func TestLazyBodyViewsItsInput(t *testing.T) {
 	}
 }
 
-func bodyPricing(t *testing.T) pricing.Config {
-	t.Helper()
+func bodyPricing() pricing.Config {
 	fast := int64(10_000_000)
 	return pricing.Config{Auto: false, Source: pricing.SourceV2, Prices: []pricing.ManualPrice{{
 		Model: "priced", Provider: "openai",
@@ -353,7 +289,7 @@ func updateSettings(t *testing.T, m *Manager, change func(*engine.Settings)) eng
 // size, and an untouched body still reports how large it was. Price conditions
 // stream it; only capture makes a copy, and only up to its own limit.
 func TestOwnedBodyIsPreparedOnlyWhenUsable(t *testing.T) {
-	m, _ := registeredManager(t, 7, "")
+	m, _ := registeredManager(t, 7)
 	body := func(n int) lazyBody {
 		var b lazyBody
 		if err := b.UnmarshalJSON(mustJSON(t, bytes.Repeat([]byte("a"), n))); err != nil {
@@ -369,9 +305,9 @@ func TestOwnedBodyIsPreparedOnlyWhenUsable(t *testing.T) {
 	check := func(label string, n int, wantSize int, wantStream, wantCopy bool) {
 		t.Helper()
 		rb := prepare(n)
-		if !rb.Inspected || rb.Size != wantSize || (rb.Snapshot != nil) != wantStream || (rb.Capture != nil) != wantCopy {
-			t.Fatalf("%s: size=%d inspected=%v stream=%v copy=%v, want size=%d stream=%v copy=%v",
-				label, rb.Size, rb.Inspected, rb.Snapshot != nil, rb.Capture != nil, wantSize, wantStream, wantCopy)
+		if rb.Size != wantSize || (rb.Snapshot != nil) != wantStream || (rb.Capture != nil) != wantCopy {
+			t.Fatalf("%s: size=%d stream=%v copy=%v, want size=%d stream=%v copy=%v",
+				label, rb.Size, rb.Snapshot != nil, rb.Capture != nil, wantSize, wantStream, wantCopy)
 		}
 	}
 	check("no consumer", 100, 100, false, false)
@@ -385,7 +321,7 @@ func TestOwnedBodyIsPreparedOnlyWhenUsable(t *testing.T) {
 	check("body capture skips a larger one", settings.MaxBodyBytes+1, settings.MaxBodyBytes+1, false, false)
 
 	updateSettings(t, m, func(s *engine.Settings) {
-		s.CaptureMode, s.CaptureEnabled, s.Pricing = engine.CaptureModeOff, false, bodyPricing(t)
+		s.CaptureMode, s.CaptureEnabled, s.Pricing = engine.CaptureModeOff, false, bodyPricing()
 	})
 	check("a price condition streams, never copies", 1<<16, 1<<16, true, false)
 	check("an absent body has nothing to stream", 0, 0, false, false)
@@ -395,65 +331,6 @@ func TestOwnedBodyIsPreparedOnlyWhenUsable(t *testing.T) {
 	})
 	check("the two features are independent", 64, 64, true, true)
 	check("a body only the condition can read", 1<<16, 1<<16, true, false)
-}
-
-// With inspection off nothing is read, streamed or copied, whatever the host
-// still sends.
-func TestInspectionOffNeverReadsBodies(t *testing.T) {
-	m, _ := registeredManager(t, 6, "inspect_request_body: false\n")
-	updateSettings(t, m, func(s *engine.Settings) {
-		s.CaptureMode, s.CaptureEnabled, s.Pricing = engine.CaptureModeHeadersAndBody, true, bodyPricing(t)
-	})
-	var b lazyBody
-	if err := b.UnmarshalJSON(mustJSON(t, []byte(`{"speed":"fast"}`))); err != nil {
-		t.Fatal(err)
-	}
-	m.mu.RLock()
-	rb := m.requestBodyLocked(b)
-	m.mu.RUnlock()
-	if rb.Size != 0 || rb.Inspected || rb.Snapshot != nil || rb.Capture != nil {
-		t.Fatalf("inspection off: %+v", rb)
-	}
-}
-
-// Turning inspection off degrades the two body features visibly and safely:
-// capture keeps headers and reports the body as disabled, and a requestBody
-// condition is unknown instead of guessed.
-func TestInspectionOffDegradesBodyFeatures(t *testing.T) {
-	m, _ := registeredManager(t, 7, "inspect_request_body: false\n")
-	updateSettings(t, m, func(s *engine.Settings) {
-		s.CaptureMode, s.CaptureEnabled, s.Pricing = engine.CaptureModeHeadersAndBody, true, bodyPricing(t)
-	})
-	k, secret, err := m.store.CreateKey(engine.KeySpec{Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	auth := authenticateTest(t, m, pluginapi.FrontendAuthRequest{Method: http.MethodPost, Path: "/v1/chat/completions", Headers: http.Header{"Authorization": {"Bearer " + secret}}})
-	// A host that honors inspect_request_body: false sends no body.
-	var before pluginapi.RequestInterceptResponse
-	_ = json.Unmarshal(call(t, m, "request.intercept_before", pluginapi.RequestInterceptRequest{
-		RequestID: "off-admission", TraceID: "off-trace", RequestedModel: "priced", Headers: http.Header{"X-Probe": {"kept"}},
-		Metadata: map[string]any{
-			coreexecutor.CallerScopeMetadataKey: session.CallerScope(auth.Principal),
-			coreexecutor.RequestPathMetadataKey: "/v1/chat/completions",
-		},
-	}), &before)
-	if before.Terminate {
-		t.Fatalf("admission denied: %+v", before)
-	}
-	call(t, m, "request.complete", pluginapi.RequestCompletion{RequestID: "off-admission", CompletedAt: time.Now()})
-	call(t, m, "usage.handle", pluginapi.UsageRecord{
-		RequestID: "off-usage", TraceID: "off-trace", APIKey: "observer:" + k.ID, AccessProvider: AccessProvider,
-		Generate: true, Provider: "openai", Model: "priced", RequestedAt: time.Now(),
-		Detail: pluginapi.UsageDetail{InputTokens: 1, TotalTokens: 1},
-	})
-	d := awaitDetail(t, m, "off-usage", func(d engine.Detail) bool { return d.HeadersStatus == "available" })
-	if d.BodyStatus != "disabled" || string(d.Body) != "null" || d.Headers.Get("X-Probe") != "kept" {
-		t.Fatalf("capture without bodies: %+v", d)
-	}
-	if d.PriceQuote.Reason != "missing_facts" || d.Record.CostMicroUSD != 0 {
-		t.Fatalf("a condition without a body was guessed: %+v", d.PriceQuote)
-	}
 }
 
 // awaitDetail waits for the asynchronous capture worker, which owns content
@@ -477,7 +354,7 @@ func awaitDetail(t *testing.T, m *Manager, id string, ready func(engine.Detail) 
 // admission. v1.2.1 failed open on a malformed envelope. Capture is on so the
 // body is really decoded and fails there.
 func TestMalformedBodyDoesNotBypassAdmission(t *testing.T) {
-	m, _ := registeredManager(t, 7, "")
+	m, _ := registeredManager(t, 7)
 	updateSettings(t, m, func(s *engine.Settings) {
 		s.CaptureMode, s.CaptureEnabled = engine.CaptureModeHeadersAndBody, true
 	})
@@ -521,7 +398,7 @@ func TestMalformedBodyDoesNotBypassAdmission(t *testing.T) {
 // case scribbles over the request after the call and checks what the plugin
 // kept.
 func TestBorrowedRequestsAreNotRetained(t *testing.T) {
-	m, _ := registeredManager(t, 7, "")
+	m, _ := registeredManager(t, 7)
 	updateSettings(t, m, func(s *engine.Settings) {
 		s.CaptureMode, s.CaptureEnabled = engine.CaptureModeHeadersAndBody, true
 	})
@@ -632,7 +509,7 @@ func TestLargeUnusedBodiesAreNotCopied(t *testing.T) {
 		attempts = 3
 	)
 	offline(t)
-	m, _ := registeredManager(t, 7, "")
+	m, _ := registeredManager(t, 7)
 	_, secret, err := m.store.CreateKey(engine.KeySpec{Enabled: true})
 	if err != nil {
 		t.Fatal(err)

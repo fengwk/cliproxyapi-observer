@@ -142,9 +142,6 @@ type requestBody struct {
 	// Size is the payload length, known without decoding anything. Capture
 	// records it for a body that was too large to keep.
 	Size int
-	// Inspected is false when inspect_request_body turned bodies off: nothing
-	// was read, and capture keeps headers only.
-	Inspected bool
 	// Snapshot streams the payload for requestBody price conditions. It is nil
 	// when no condition can evaluate a payload of this size. It reads the host
 	// buffer, so it is valid only until the host call returns.
@@ -155,12 +152,9 @@ type requestBody struct {
 }
 
 // requestBodyLocked prepares the body of an owned request for the features that
-// can use a body of that size. Callers hold m.mu.
+// can use a body of that size. Callers hold m.mu and have a live store.
 func (m *Manager) requestBodyLocked(b lazyBody) requestBody {
-	if !m.cfg.InspectRequestBody || m.store == nil {
-		return requestBody{}
-	}
-	rb := requestBody{Size: b.Len(), Inspected: true}
+	rb := requestBody{Size: b.Len()}
 	if rb.Size == 0 {
 		return rb
 	}

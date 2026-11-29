@@ -25,36 +25,20 @@ const (
 	// adds it every time: a configuration counts at its least sample, the
 	// baseline at its median.
 	memorySamples = 3
-	// memoryLimitDefault is how many times the request size Observer may add to
-	// the host's peak resident memory while it still receives the before-auth
-	// body (the default). What remains is the host encoding that one body for
-	// the plugin call: 0.2 to 1.7 times the request, depending on host version
-	// and timing. v1.2.1 added 3.5 to 3.9 times for a native Key and 7.5 for an
-	// Observer Key.
-	memoryLimitDefault = 2.5
-	// memoryLimitNoInspection applies with inspect_request_body: false, where no
-	// request body reaches the plugin at all: -0.4 to 1.1 times the request
-	// against v1.2.1's 3.5 to 7.5. The unit tests pin the plugin's own copies
-	// exactly; this bound proves the real host stops sending the bodies.
-	memoryLimitNoInspection = 2.0
+	// Allow for the host encoding the before-auth body, which is needed for
+	// pricing and capture. Peak RSS varies with host version and GC timing.
+	memoryLimit = 2.5
 )
 
-// bodyHandling is the part of the plugin health that describes request bodies.
-type bodyHandling struct {
-	RequestBodyInspection bool `json:"request_body_inspection"`
-	RequestBodyOmission   bool `json:"request_body_omission"`
-}
-
-// readBodyHandling reads the plugin health and, when CPA_EXPECT_REQUEST_BODY_OMISSION
-// is set to true or false, requires the host to match it. That keeps a host
-// that should honor body omission from silently skipping the checks below.
-func readBodyHandling(t *testing.T, h *harness, wantInspection bool) bodyHandling {
+// supportsBodyOmission checks whether the host can omit both unused bodies.
+// CPA_EXPECT_REQUEST_BODY_OMISSION can require an expected capability so the
+// memory test cannot silently skip a host that should support it.
+func supportsBodyOmission(t *testing.T, h *harness) bool {
 	t.Helper()
-	var got bodyHandling
-	h.api(t, http.MethodGet, "/health", nil, http.StatusOK, &got)
-	if got.RequestBodyInspection != wantInspection {
-		t.Fatalf("request_body_inspection = %t, want %t", got.RequestBodyInspection, wantInspection)
+	var got struct {
+		RequestBodyOmission bool `json:"request_body_omission"`
 	}
+	h.api(t, http.MethodGet, "/health", nil, http.StatusOK, &got)
 	if raw, configured := os.LookupEnv("CPA_EXPECT_REQUEST_BODY_OMISSION"); configured {
 		want, err := strconv.ParseBool(raw)
 		if err != nil || raw != strconv.FormatBool(want) {
@@ -64,7 +48,7 @@ func readBodyHandling(t *testing.T, h *harness, wantInspection bool) bodyHandlin
 			t.Fatalf("CPA request_body_omission = %t, want %t (CPA_EXPECT_REQUEST_BODY_OMISSION=%s)", got.RequestBodyOmission, want, raw)
 		}
 	}
-	return got
+	return got.RequestBodyOmission
 }
 
 // procKiB reads one kB field of /proc/<pid>/status.
@@ -106,11 +90,6 @@ func peakGrowthKiB(t *testing.T, opts hostOptions, observerKey bool, body []byte
 	h := newHarnessWith(t, opts)
 	defer h.Stop()
 	h.mock.allowAnyPrompt()
-	if !opts.PluginDisabled {
-		// The option must have reached the plugin, or the sample measures
-		// something else.
-		readBodyHandling(t, h, !opts.NoBodyInspection)
-	}
 	secret := clientKey
 	if observerKey {
 		secret = h.createKey(t, validSpec()).Secret
@@ -143,9 +122,9 @@ func TestObserverAddsLittlePeakMemoryForLargeRequests(t *testing.T) {
 		t.Skip("peak resident memory is read from /proc")
 	}
 	probe := newHarness(t)
-	handling := readBodyHandling(t, probe, true)
+	omitsUnusedBodies := supportsBodyOmission(t, probe)
 	probe.Stop()
-	if !handling.RequestBodyOmission {
+	if !omitsUnusedBodies {
 		t.Skip("host plugin schema is below 8: it still sends request bodies to Observer's authentication hook")
 	}
 	body := chatBodyWithPrompt(false, strings.Repeat("0123456789abcdef", memoryBodyBytes/16))
@@ -164,19 +143,15 @@ func TestObserverAddsLittlePeakMemoryForLargeRequests(t *testing.T) {
 	baseline := baselineSamples[len(baselineSamples)/2]
 	for _, c := range []struct {
 		name        string
-		opts        hostOptions
 		observerKey bool
-		limit       float64
 	}{
-		{"native Key", defaultHostOptions(), false, memoryLimitDefault},
-		{"Observer Key", defaultHostOptions(), true, memoryLimitDefault},
-		{"native Key, no body inspection", hostOptions{NoBodyInspection: true}, false, memoryLimitNoInspection},
-		{"Observer Key, no body inspection", hostOptions{NoBodyInspection: true}, true, memoryLimitNoInspection},
+		{"native Key", false},
+		{"Observer Key", true},
 	} {
-		extra := slices.Min(samples(c.name, c.opts, c.observerKey)) - baseline
+		extra := slices.Min(samples(c.name, defaultHostOptions(), c.observerKey)) - baseline
 		t.Logf("%s: Observer adds %d MiB (%.2f x the %d MiB request, limit %.2f x)",
-			c.name, extra>>10, float64(extra)*1024/float64(len(body)), len(body)>>20, c.limit)
-		if budget := int64(c.limit * float64(len(body)) / 1024); extra > budget {
+			c.name, extra>>10, float64(extra)*1024/float64(len(body)), len(body)>>20, memoryLimit)
+		if budget := int64(memoryLimit * float64(len(body)) / 1024); extra > budget {
 			t.Errorf("%s: Observer adds %d MiB of peak memory to a %d MiB request, limit %d MiB", c.name, extra>>10, len(body)>>20, budget>>10)
 		}
 	}
