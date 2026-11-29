@@ -140,6 +140,9 @@ func TestCleanNativeReplacementPreservesKeys(t *testing.T) {
 	if status, _ := h.infer(t, created.Secret, false); status != http.StatusOK {
 		t.Fatal("replacement lost key/store")
 	}
+	// The host reports usage after the response. Count records only once that
+	// request's own record is in, or the native request below is blamed for it.
+	h.await(t, "replacement request recorded", func() bool { return len(h.page(t, "page_size=100").Items) == 2 })
 	// Native CPA Keys are independent of Observer's replacement lifecycle.
 	beforeRecords := len(h.page(t, "page_size=100").Items)
 	if status, body := h.infer(t, clientKey, false); status != http.StatusOK || jsonContent(body) != fixtureText {
