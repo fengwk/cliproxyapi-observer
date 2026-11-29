@@ -58,6 +58,10 @@ type CaptureInput struct {
 	RequestID, TraceID, KeyID string
 	Headers                   http.Header
 	Body                      []byte
+	// BodyOwned means Body is a private copy the caller will not touch again,
+	// so the store keeps it as is. Without it the store copies Body, which lets
+	// callers reuse their buffers.
+	BodyOwned bool
 	// BodyBytes is the original payload length when the caller withheld a
 	// body that no consumer accepts at that size (Body is nil). It keeps the
 	// recorded size and too_large status without materializing the payload.

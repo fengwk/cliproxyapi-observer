@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"net/http"
 	"strings"
 	"testing"
@@ -112,5 +113,30 @@ func TestAdmitWithBodyReaderStreamsToPricer(t *testing.T) {
 	must(t, s.AdmitWithBodyReader(Admission{RequestID: "bodyless", TraceID: "bodyless-trace", KeyID: k.ID, Model: "gpt-exact", At: *now}, nil, 0))
 	if len(p.snapshotBody) != 0 || p.snapshotSize != 0 {
 		t.Fatalf("a request without a body streamed %q (%d bytes)", p.snapshotBody, p.snapshotSize)
+	}
+}
+
+// A caller that hands over a private copy lets the store keep it as is, and
+// every other caller still gets a copy of its buffer. The queued job is read
+// straight from a queue no worker drains, so the check does not race with one.
+func TestCaptureCopiesBodyOnlyWhenNotOwned(t *testing.T) {
+	s, now, _ := fixture(t)
+	k, _ := key(t, s, KeySpec{Enabled: true})
+	configureCapture(t, s, CaptureModeHeadersAndBody, nil)
+	close(s.captures)
+	s.worker.Wait()
+	s.captures = make(chan CaptureInput, 4)
+	for _, owned := range []bool{false, true} {
+		body := []byte(`{"max_tokens":1}`)
+		if !s.Capture(CaptureInput{RequestID: "r", TraceID: "t", KeyID: k.ID, Body: body, BodyOwned: owned, At: *now}) {
+			t.Fatalf("owned=%v: capture rejected", owned)
+		}
+		job := <-s.captures
+		if !bytes.Equal(job.Body, body) {
+			t.Fatalf("owned=%v: queued body %q, want %q", owned, job.Body, body)
+		}
+		if shared := &job.Body[0] == &body[0]; shared != owned {
+			t.Fatalf("owned=%v: queued body shares the caller's buffer = %v", owned, shared)
+		}
 	}
 }

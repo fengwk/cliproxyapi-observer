@@ -366,7 +366,7 @@ func (s *Store) Capture(v CaptureInput) bool {
 	} else if v.originalBytes > int64(s.settings.MaxBodyBytes) {
 		v.bodyTooLarge = true
 		v.Body = nil
-	} else {
+	} else if !v.BodyOwned {
 		v.Body = bytes.Clone(v.Body)
 	}
 

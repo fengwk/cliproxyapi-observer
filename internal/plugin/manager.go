@@ -553,7 +553,7 @@ func (m *Manager) before(raw []byte) (out []byte, err error) {
 		return okEnvelope(deniedFor(e))
 	}
 	if !websocket {
-		m.store.Capture(engine.CaptureInput{RequestID: r.RequestID, TraceID: r.TraceID, KeyID: id, Headers: r.Headers, Body: body.Capture, BodyBytes: int64(body.Size), NoBody: !body.Inspected, At: m.now()})
+		m.store.Capture(engine.CaptureInput{RequestID: r.RequestID, TraceID: r.TraceID, KeyID: id, Headers: r.Headers, Body: body.Capture, BodyOwned: true, BodyBytes: int64(body.Size), NoBody: !body.Inspected, At: m.now()})
 	}
 	return okEnvelope(pluginapi.RequestInterceptResponse{})
 }
