@@ -29,7 +29,8 @@ v0.6/v0.7/v0.8 发布说明保留各版本历史行为。当前采用最小非�
 ## 认证范围与 SDK 限制
 
 - SDK 锁定 `CLIProxyAPI/v8 v8.1.4`，HTTP 最低宿主仍为 CPA v8.0.30 / 插件 schema 6。
-  不启用新版正文省略/修改能力，不修改 CPA 核心。
+  宿主报告 schema ≥7 时注册 schema 7，并声明省略 Observer 用不到的请求体
+  （见 [大请求体与内存](request-body-memory.md)）；不使用正文修改能力，不修改 CPA 核心。
 - 原生 Claude 的输出计数已包含思考；插件桥没有标准化细分时，只有非负原始计数、
   明确缓存桶与正的显式 total 严格守恒才恢复该子集语义。完整独立计数及其他
   provider/执行器维持既有语义，原始计数不变，历史费用和额度不重算。
@@ -152,7 +153,8 @@ field 为 `model|key_id|provider|auth_index`，返回
   保存的到期时间只会收紧，排队时亦固定上界；过期、清空或淘汰后不恢复。
   off 限制全部历史内容读取；headers 模式从不返回旧正文。WebSocket 详情始终显示不支持采集。
 - `/health` 增加内容预算/压缩字节数、可回收空间、按原因丢弃、计数起点、
-  最近维护结果和维护错误；`responses_websocket` 表明宿主是否允许 Observer Key 完成握手。
+  最近维护结果和维护错误；`responses_websocket` 表明宿主是否允许 Observer Key 完成握手；
+  `request_body_inspection` 与 `request_body_omission` 表明是否接收请求体、宿主是否省略用不到的请求体。
   诊断丢弃不等于账单丢失。
   `/compact` 无活跃请求且采集队列空闲时执行；维护中新受管生成可重试 503。
   物理文件回收不等于磁盘安全擦除，不承诺替换后同步失败可以自动回滚。

@@ -58,7 +58,14 @@ type CaptureInput struct {
 	RequestID, TraceID, KeyID string
 	Headers                   http.Header
 	Body                      []byte
-	At                        time.Time
+	// BodyBytes is the original payload length when the caller withheld a
+	// body that no consumer accepts at that size (Body is nil). It keeps the
+	// recorded size and too_large status without materializing the payload.
+	BodyBytes int64
+	// NoBody means the caller never receives request bodies (inspection is
+	// off), so the request is captured as headers only in every mode.
+	NoBody bool
+	At     time.Time
 
 	// Queue snapshot fields. They are internal so plugin callers keep using the
 	// stable exported shape while the worker can re-check the accepted policy.

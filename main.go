@@ -124,15 +124,23 @@ func cliproxyPluginCall(method *C.char, request *C.uint8_t, requestLen C.size_t,
 		writeResponse(response, errorEnvelope("invalid_request", "missing request buffer"))
 		return 0
 	}
+	name := C.GoString(method)
 	var req []byte
 	if request != nil && requestLen > 0 {
 		if uint64(requestLen) > maxBufferLen {
 			writeResponse(response, errorEnvelope("plugin_error", "request exceeds maximum size"))
 			return 0
 		}
-		req = C.GoBytes(unsafe.Pointer(request), C.int(requestLen))
+		if plugin.BorrowsRequest(name) {
+			// The host frees this buffer when the call returns. These handlers
+			// finish with it by then, so read it in place instead of copying a
+			// payload that can be tens of MiB.
+			req = unsafe.Slice((*byte)(unsafe.Pointer(request)), int(requestLen))
+		} else {
+			req = C.GoBytes(unsafe.Pointer(request), C.int(requestLen))
+		}
 	}
-	raw, errHandle := manager.HandleCall(C.GoString(method), req)
+	raw, errHandle := manager.HandleCall(name, req)
 	if errHandle != nil {
 		writeResponse(response, errorEnvelope("plugin_error", "internal error"))
 		return 1

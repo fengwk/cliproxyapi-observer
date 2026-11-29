@@ -26,6 +26,7 @@ type fakePrice struct {
 	quoteTier string
 	snapshot  map[string]bool
 	facts     map[string]bool
+	bodyLimit int
 }
 
 func (p *fakePrice) Quote(model, provider string, tokens pricing.Tokens, at time.Time, tier string) (pricing.Quote, error) {
@@ -51,7 +52,8 @@ func (p *fakePrice) SnapshotConditions([]byte) map[string]bool {
 	}
 	return out
 }
-func (*fakePrice) Observe(string, string) {}
+func (p *fakePrice) RequestBodyLimit() int { return p.bodyLimit }
+func (*fakePrice) Observe(string, string)  {}
 
 // Pricing facts come from the original request, not ingestion time, and use the
 // final upstream-reported service tier rather than a requested preference.

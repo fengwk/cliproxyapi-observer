@@ -269,3 +269,35 @@ func TestRequestBodyNotUnknownStaysUnknown(t *testing.T) {
 		t.Fatal("NOT false did not match")
 	}
 }
+
+// The limit tells callers whether a request body is worth decoding at all: zero
+// without a requestBody condition, the snapshot bound with one.
+func TestRequestBodyLimit(t *testing.T) {
+	s, err := NewService(Config{}, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.RequestBodyLimit(); got != 0 {
+		t.Fatalf("limit without conditions = %d, want 0", got)
+	}
+	over := int64(5_000_000)
+	config := Config{Prices: []ManualPrice{{Model: "m", Definition: PricingDefinition{
+		Base: RateSet{Input: 1_000_000},
+		Overrides: []Override{{
+			ID: "fast", When: Condition{RequestBody: &RequestBodyCondition{Path: "/speed", Equals: JSONString("fast")}},
+			Rates: RatePatch{Input: &over},
+		}},
+	}}}}
+	if err = s.Configure(config); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.RequestBodyLimit(); got != maxRequestJSONBytes {
+		t.Fatalf("limit with a condition = %d, want %d", got, maxRequestJSONBytes)
+	}
+	if err = s.Configure(Config{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.RequestBodyLimit(); got != 0 {
+		t.Fatalf("limit after removing the condition = %d, want 0", got)
+	}
+}

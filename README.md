@@ -7,7 +7,8 @@ CLIProxyAPI（CPA）独立原生插件，稳定 ID `cliproxyapi-observer`。提�
 认证、美元额度、可解释用量成本记账与请求日志**，不修改 CPA 核心、请求正文/头、上游选择、
 模型路由、重试或会话。HTTP 功能最低 CPA **v8.0.30 / 插件 schema 6**，SDK 锁定 v8.1.4；
 Responses WebSocket 另要求宿主报告的 schema version **≥7**（首个支持版本 CPA v8.0.44）。
-插件注册仍使用 schema 6；更高 v8 稳定版由 CI 验证，不承诺未验证版本或 v9 兼容。
+宿主报告 schema 6 时插件注册 schema 6；报告 schema ≥7 时注册 schema 7，并让宿主不再发送用不到的请求体，
+见[大请求体与内存](docs/request-body-memory.md)。更高 v8 稳定版由 CI 验证，不承诺未验证版本或 v9 兼容。
 
 **当前使用 schema3 和 `observer_features=4`，保存客户端密钥明文。**
 从 v1.0.0–v1.0.4 升级无需重建数据库；新版打开数据库后会写入 feature 4，
@@ -46,7 +47,13 @@ plugins:
     cliproxyapi-observer:
       enabled: true
       db: "data/cliproxyapi-observer-v2.db"
+      # 可选，默认 true。false 时宿主（schema ≥7）不再把请求体发给 Observer，
+      # 大请求的峰值内存回到无插件水平；requestBody 价格条件与请求体采集随之失效。
+      inspect_request_body: true
 ```
+
+不使用 requestBody 价格条件和请求体采集时，建议设为 `false`。取舍、各宿主版本的差异和实测数据见
+[大请求体与内存](docs/request-body-memory.md)。
 
 在 CPA 插件商店刷新、搜索 **Observer** 并安装。源不固定版本，安装器读取正式 GitHub
 Release 并校验归档；正式平台为 **Linux amd64、Linux arm64、macOS arm64**。

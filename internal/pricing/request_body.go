@@ -563,3 +563,14 @@ func (s *Service) SnapshotConditions(body []byte) map[string]bool {
 	s.mu.Unlock()
 	return snapshotRequestBody(body, conditions)
 }
+
+// RequestBodyLimit reports the largest request body SnapshotConditions can
+// evaluate, or zero when no manual requestBody condition is configured.
+func (s *Service) RequestBodyLimit() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.requestConditions) == 0 {
+		return 0
+	}
+	return maxRequestJSONBytes
+}

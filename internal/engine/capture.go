@@ -351,14 +351,19 @@ func (s *Store) Capture(v CaptureInput) bool {
 	v.expiresAt = v.At.Add(time.Duration(s.settings.CaptureRetentionSeconds) * time.Second)
 	v.generation = s.captureGeneration
 	v.originalBytes = int64(len(v.Body))
+	if v.Body == nil && v.BodyBytes > 0 {
+		v.originalBytes = v.BodyBytes
+	}
 
 	headers, headersRedact, headersTooWide := copyCaptureHeaders(v.Headers)
 	v.Headers = headers
 	v.headersRedact = headersRedact
 	v.headersTooWide = headersTooWide
-	if mode == CaptureModeHeaders {
+	if mode == CaptureModeHeaders || v.NoBody {
+		// A caller without bodies can only offer headers, whatever the mode.
+		v.mode = CaptureModeHeaders
 		v.Body = nil
-	} else if len(v.Body) > s.settings.MaxBodyBytes {
+	} else if v.originalBytes > int64(s.settings.MaxBodyBytes) {
 		v.bodyTooLarge = true
 		v.Body = nil
 	} else {
@@ -380,6 +385,23 @@ func (s *Store) Capture(v CaptureInput) bool {
 		s.drop("queue_full")
 		return false
 	}
+}
+
+// RequestBodyLimit returns the largest request body any consumer can use:
+// requestBody price conditions or headers_and_body capture. Zero means no
+// consumer needs a body, so callers can skip decoding it entirely.
+func (s *Store) RequestBodyLimit() int {
+	limit := s.pricer.RequestBodyLimit()
+	s.mu.Lock()
+	mode, maxBody, closed := s.settings.CaptureMode, s.settings.MaxBodyBytes, s.closed
+	s.mu.Unlock()
+	if closed {
+		return 0
+	}
+	if mode == CaptureModeHeadersAndBody && maxBody > limit {
+		limit = maxBody
+	}
+	return limit
 }
 
 // buildCapture turns one accepted request into an envelope without touching the

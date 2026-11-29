@@ -445,10 +445,12 @@ func (m *Manager) serveHealth() pluginapi.ManagementResponse {
 	return m.withStore(func(store *engine.Store) pluginapi.ManagementResponse {
 		health := store.Health()
 		return jsonResponse(http.StatusOK, healthResponse{
-			Health:             health,
-			Version:            Version,
-			SchemaVersion:      managementSchemaVersion,
-			ResponsesWebsocket: m.hostSchemaVersion >= responsesWebsocketSchemaVersion,
+			Health:                health,
+			Version:               Version,
+			SchemaVersion:         managementSchemaVersion,
+			ResponsesWebsocket:    m.hostSchemaVersion >= responsesWebsocketSchemaVersion,
+			RequestBodyInspection: m.cfg.InspectRequestBody,
+			RequestBodyOmission:   m.hostSchemaVersion >= frontendAuthOmitHostSchema,
 		})
 	})
 }
@@ -458,6 +460,16 @@ type healthResponse struct {
 	Version            string `json:"version"`
 	SchemaVersion      int    `json:"schema_version"`
 	ResponsesWebsocket bool   `json:"responses_websocket"`
+	// RequestBodyInspection is false when inspect_request_body turns request
+	// bodies off: requestBody price conditions then see no body and body capture
+	// keeps headers only.
+	RequestBodyInspection bool `json:"request_body_inspection"`
+	// RequestBodyOmission is true when the host honors every body omission
+	// Observer declares (host schema 8+, CPA v8.0.47+): authentication and
+	// after-auth hooks then receive no request body, and neither does the
+	// before-auth hook when RequestBodyInspection is false. Schema 7 hosts omit
+	// only interceptor bodies; older hosts send every body.
+	RequestBodyOmission bool `json:"request_body_omission"`
 }
 
 func (m *Manager) serveKeys(includeDeleted bool) pluginapi.ManagementResponse {
