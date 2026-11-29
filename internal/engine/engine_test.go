@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -27,6 +28,9 @@ type fakePrice struct {
 	snapshot  map[string]bool
 	facts     map[string]bool
 	bodyLimit int
+	// What the last admission streamed to SnapshotConditionsFrom.
+	snapshotBody []byte
+	snapshotSize int
 }
 
 func (p *fakePrice) Quote(model, provider string, tokens pricing.Tokens, at time.Time, tier string) (pricing.Quote, error) {
@@ -42,7 +46,9 @@ func (p *fakePrice) QuoteWithFacts(_, _ string, usage pricing.UsageFacts) (prici
 	}
 	return pricing.Quote{CostMicroUSD: p.cost, Source: source}, nil
 }
-func (p *fakePrice) SnapshotConditions([]byte) map[string]bool {
+func (p *fakePrice) SnapshotConditionsFrom(r io.Reader, size int) map[string]bool {
+	p.snapshotBody, _ = io.ReadAll(r)
+	p.snapshotSize = size
 	if p.snapshot == nil {
 		return nil
 	}

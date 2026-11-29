@@ -233,3 +233,54 @@ func TestCompressedBodyLimitCoversObserverKeys(t *testing.T) {
 		}
 	}
 }
+
+// largeChatBodyWithPriority is a many-message chat request of about size bytes
+// whose pricing field sits at the very end, so a scan must read all of it.
+func largeChatBodyWithPriority(priority string, size int) []byte {
+	var b bytes.Buffer
+	fmt.Fprintf(&b, `{"model":%q,"messages":[`, modelName)
+	chunk := strings.Repeat("0123456789abcdef", 1280) // 20 KiB
+	for b.Len() < size {
+		fmt.Fprintf(&b, `{"role":"user","content":%q},`, chunk)
+	}
+	fmt.Fprintf(&b, `{"role":"user","content":%q}],"stream":false,"metadata":{"priority":%q}}`, upstreamPrompt, priority)
+	return b.Bytes()
+}
+
+// A requestBody price condition is decided correctly on a body far larger than
+// anything Observer holds at once, wherever the field sits in it. The plugin
+// streams the Base64 payload the real host sends instead of decoding it first,
+// so this ties that scan to the host's actual encoding.
+func TestRequestBodyConditionOnLargeBodyThroughRealHost(t *testing.T) {
+	h := newHarness(t)
+	h.mock.allowAnyPrompt()
+	created := h.createKey(t, validSpec())
+	known := make(map[string]struct{})
+	baseline := acceptanceInferAndAwait(t, h, created.Secret, known)
+
+	fast := acceptanceRequestBody{Path: "/metadata/priority", Equals: "fast"}
+	acceptancePutPricing(t, h, acceptancePricing{
+		Auto: false, Source: "models_dev_v2",
+		Prices: []acceptancePrice{{Model: baseline.Model, Provider: baseline.Provider, Definition: acceptanceDefinition{
+			Base: acceptanceRatesAll(1_000_000),
+			Overrides: []acceptanceOverride{{
+				ID: "fast-input", When: acceptanceCondition{RequestBody: &fast},
+				Rates: acceptanceRatePatch{Input: acceptanceInt64(3_000_000)},
+			}},
+			Multipliers: []acceptanceMultiplier{{
+				ID: "fast-factor", When: acceptanceCondition{RequestBody: &fast},
+				Factors: acceptanceFactors{Input: acceptanceString("2")},
+			}},
+		}}},
+	})
+
+	const size = 6 << 20
+	// Same prices and tokens as TestRequestBodyConditionalPricing: 45 when the
+	// condition matches, 15 when it does not.
+	matched := acceptanceInferRawAndAwait(t, h, created.Secret, largeChatBodyWithPriority("fast", size), known)
+	acceptanceAssertTokens(t, matched)
+	acceptanceAssertCost(t, matched, 45, "manual")
+	missed := acceptanceInferRawAndAwait(t, h, created.Secret, largeChatBodyWithPriority("slow", size), known)
+	acceptanceAssertTokens(t, missed)
+	acceptanceAssertCost(t, missed, 15, "manual")
+}

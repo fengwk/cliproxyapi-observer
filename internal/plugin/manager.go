@@ -537,15 +537,14 @@ func (m *Manager) before(raw []byte) (out []byte, err error) {
 	// The exact supported operation, not a generic Generate flag, owns
 	// admission. Count helpers were returned above. A misleading false flag on
 	// a real generation route must never bypass quotas or concurrency.
-	var body []byte
-	var size int
-	inspected := true
+	body := requestBody{Inspected: true}
 	if e == nil {
 		if r.RequestID == "" {
 			return okEnvelope(denied(400))
 		}
-		body, size, inspected = m.requestBodyLocked(r.Body)
-		e = m.store.AdmitWithBody(engine.Admission{RequestID: r.RequestID, TraceID: r.TraceID, KeyID: id, Model: model, At: m.now(), Websocket: websocket}, body)
+		body = m.requestBodyLocked(r.Body)
+		// The snapshot reads the host buffer and is finished when this returns.
+		e = m.store.AdmitWithBodyReader(engine.Admission{RequestID: r.RequestID, TraceID: r.TraceID, KeyID: id, Model: model, At: m.now(), Websocket: websocket}, body.Snapshot, body.Size)
 		if e == nil {
 			m.admitted.Store(r.RequestID, id)
 		}
@@ -554,7 +553,7 @@ func (m *Manager) before(raw []byte) (out []byte, err error) {
 		return okEnvelope(deniedFor(e))
 	}
 	if !websocket {
-		m.store.Capture(engine.CaptureInput{RequestID: r.RequestID, TraceID: r.TraceID, KeyID: id, Headers: r.Headers, Body: body, BodyBytes: int64(size), NoBody: !inspected, At: m.now()})
+		m.store.Capture(engine.CaptureInput{RequestID: r.RequestID, TraceID: r.TraceID, KeyID: id, Headers: r.Headers, Body: body.Capture, BodyBytes: int64(body.Size), NoBody: !body.Inspected, At: m.now()})
 	}
 	return okEnvelope(pluginapi.RequestInterceptResponse{})
 }

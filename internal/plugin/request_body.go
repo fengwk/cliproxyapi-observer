@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -109,22 +110,66 @@ func (b lazyBody) Decode() ([]byte, error) {
 	return out[:n], nil
 }
 
-// requestBodyLocked decodes the body of an owned request only when something
-// can use a body of that size: requestBody price conditions or body capture.
-// size is the payload length even when the body stays undecoded, so capture can
-// still record how large it was. inspected is false when body inspection is off
-// by configuration; nothing is read or decoded then. Callers hold m.mu.
-func (m *Manager) requestBodyLocked(b lazyBody) (body []byte, size int, inspected bool) {
+// Reader streams the decoded payload straight from the borrowed token, so
+// reading it allocates a small fixed buffer instead of a copy of the body. It
+// reads the host's request buffer: use it only before the host call returns.
+// A malformed payload surfaces as a read error.
+func (b lazyBody) Reader() io.Reader {
+	enc := b.encoded()
+	if len(enc) == 0 {
+		return bytes.NewReader(nil)
+	}
+	if bytes.IndexByte(enc, '\\') >= 0 {
+		// Escaped Base64 is legal JSON but never produced by the host; take the
+		// copying path for it.
+		out, err := b.Decode()
+		if err != nil {
+			return failedReader{err}
+		}
+		return bytes.NewReader(out)
+	}
+	return base64.NewDecoder(base64.StdEncoding, bytes.NewReader(enc))
+}
+
+type failedReader struct{ err error }
+
+func (r failedReader) Read([]byte) (int, error) { return 0, r.err }
+
+// requestBody is what Observer may use of one owned request's body. Only the
+// parts a configured feature can use are produced; the rest stays in the host
+// buffer, so a large body is never copied for nothing.
+type requestBody struct {
+	// Size is the payload length, known without decoding anything. Capture
+	// records it for a body that was too large to keep.
+	Size int
+	// Inspected is false when inspect_request_body turned bodies off: nothing
+	// was read, and capture keeps headers only.
+	Inspected bool
+	// Snapshot streams the payload for requestBody price conditions. It is nil
+	// when no condition can evaluate a payload of this size. It reads the host
+	// buffer, so it is valid only until the host call returns.
+	Snapshot io.Reader
+	// Capture is a decoded copy for body capture. It is nil unless capture
+	// stores bodies of this size, which the capture settings bound.
+	Capture []byte
+}
+
+// requestBodyLocked prepares the body of an owned request for the features that
+// can use a body of that size. Callers hold m.mu.
+func (m *Manager) requestBodyLocked(b lazyBody) requestBody {
 	if !m.cfg.InspectRequestBody || m.store == nil {
-		return nil, 0, false
+		return requestBody{}
 	}
-	size = b.Len()
-	if size == 0 || size > m.store.RequestBodyLimit() {
-		return nil, size, true
+	rb := requestBody{Size: b.Len(), Inspected: true}
+	if rb.Size == 0 {
+		return rb
 	}
-	body, err := b.Decode()
-	if err != nil {
-		return nil, size, true
+	if rb.Size <= m.store.ConditionBodyLimit() {
+		rb.Snapshot = b.Reader()
 	}
-	return body, len(body), true
+	if rb.Size <= m.store.CaptureBodyLimit() {
+		// A body that fails to decode is simply not captured.
+		rb.Capture, _ = b.Decode()
+	}
+	return rb
 }

@@ -392,7 +392,14 @@ func addRequestConditionEdges(root *requestNode, c RequestBodyCondition) {
 }
 
 func snapshotRequestBody(body []byte, conditions []RequestBodyCondition) map[string]bool {
-	if len(conditions) == 0 || len(body) > maxRequestJSONBytes {
+	return snapshotRequestStream(bytes.NewReader(body), len(body), conditions)
+}
+
+// snapshotRequestStream evaluates conditions against size bytes of JSON read
+// from r. It scans token by token, so it holds the token being read, not the
+// payload.
+func snapshotRequestStream(r io.Reader, size int, conditions []RequestBodyCondition) map[string]bool {
+	if len(conditions) == 0 || size > maxRequestJSONBytes {
 		return nil
 	}
 	results := make(map[string]bool, len(conditions))
@@ -407,7 +414,7 @@ func snapshotRequestBody(body []byte, conditions []RequestBodyCondition) map[str
 	if len(results) == 0 {
 		return nil
 	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder := json.NewDecoder(r)
 	decoder.UseNumber()
 	w := requestWalker{decoder: decoder, results: results}
 	if err := w.scan(root, 0); err != nil {
@@ -558,10 +565,17 @@ func manualRequestBodyConditions(c Config) []RequestBodyCondition {
 // value or body is retained. Invalid/oversized bodies and missing conditions
 // produce no entry, which callers treat as unknown.
 func (s *Service) SnapshotConditions(body []byte) map[string]bool {
+	return s.SnapshotConditionsFrom(bytes.NewReader(body), len(body))
+}
+
+// SnapshotConditionsFrom is SnapshotConditions for a payload of size bytes that
+// is streamed from r instead of held in memory. r is read before the call
+// returns and is never retained; a read error makes every condition unknown.
+func (s *Service) SnapshotConditionsFrom(r io.Reader, size int) map[string]bool {
 	s.mu.Lock()
 	conditions := append([]RequestBodyCondition(nil), s.requestConditions...)
 	s.mu.Unlock()
-	return snapshotRequestBody(body, conditions)
+	return snapshotRequestStream(r, size, conditions)
 }
 
 // RequestBodyLimit reports the largest request body SnapshotConditions can

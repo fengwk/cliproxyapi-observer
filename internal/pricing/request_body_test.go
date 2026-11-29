@@ -1,9 +1,14 @@
 package pricing
 
 import (
+	"bytes"
+	"errors"
+	"io"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -300,4 +305,88 @@ func TestRequestBodyLimit(t *testing.T) {
 	if got := s.RequestBodyLimit(); got != 0 {
 		t.Fatalf("limit after removing the condition = %d, want 0", got)
 	}
+}
+
+// Streaming a payload must give exactly the answer of scanning it in memory,
+// however the reader chunks it, and any read failure must leave every condition
+// unknown rather than half evaluated.
+func TestSnapshotConditionsFromMatchesBytes(t *testing.T) {
+	config := Config{Prices: []ManualPrice{{Model: "m", Definition: PricingDefinition{
+		Base: RateSet{Input: 1},
+		Overrides: []Override{{
+			ID: "fast", When: Condition{RequestBody: &RequestBodyCondition{Path: "/speed", Equals: JSONString("fast")}},
+			Rates: RatePatch{Input: func() *int64 { v := int64(2); return &v }()},
+		}},
+	}}}}
+	s, err := NewService(config, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{
+		`{"speed":"fast"}`, `{"speed":"slow"}`, `{}`, ` {"speed":"fast"} `,
+		`{"speed":"fast"} trailing`, `{"speed":"fast","speed":"slow"}`, `{"speed":`, ``, `[1,2]`,
+		`{"pad":"` + strings.Repeat("x", 100_000) + `","speed":"fast"}`,
+	} {
+		want := s.SnapshotConditions([]byte(body))
+		for name, r := range map[string]io.Reader{
+			"whole": strings.NewReader(body),
+			"bytes": iotest.OneByteReader(strings.NewReader(body)),
+			"half":  iotest.HalfReader(strings.NewReader(body)),
+		} {
+			if got := s.SnapshotConditionsFrom(r, len(body)); !reflect.DeepEqual(got, want) {
+				t.Errorf("%s reader, body %.40q: %v, want %v", name, body, got, want)
+			}
+		}
+	}
+
+	failing := io.MultiReader(strings.NewReader(`{"speed":"fa`), iotest.ErrReader(errors.New("read failed")))
+	if got := s.SnapshotConditionsFrom(failing, 16); got != nil {
+		t.Fatalf("a failed read produced a snapshot: %v", got)
+	}
+
+	// An oversized payload is refused by its declared size, without reading it.
+	untouched := &countingReader{}
+	if got := s.SnapshotConditionsFrom(untouched, maxRequestJSONBytes+1); got != nil || untouched.reads != 0 {
+		t.Fatalf("oversized payload: snapshot %v after %d reads", got, untouched.reads)
+	}
+}
+
+type countingReader struct{ reads int }
+
+func (r *countingReader) Read([]byte) (int, error) {
+	r.reads++
+	return 0, io.EOF
+}
+
+// The stream scan keeps one token, not the payload. Buffering the whole body,
+// say with io.ReadAll, grows its read size past any token, so the reader below
+// refuses a payload-sized read.
+func TestSnapshotConditionsFromHoldsOneToken(t *testing.T) {
+	condition := bodyCondition(t, "/speed", JSONString("fast"))
+	var body bytes.Buffer
+	body.WriteString(`{"input":[`)
+	for i := 0; body.Len() < 8<<20; i++ {
+		if i > 0 {
+			body.WriteByte(',')
+		}
+		body.WriteString(`{"text":"` + strings.Repeat("a", 4096) + `"}`)
+	}
+	body.WriteString(`],"speed":"fast"}`)
+	got := snapshotRequestStream(&peakReader{r: bytes.NewReader(body.Bytes())}, body.Len(), []RequestBodyCondition{condition})
+	if !got[condition.Fingerprint()] {
+		t.Fatalf("streamed scan missed the trailing field: %v", got)
+	}
+}
+
+// peakReader panics when asked for a read as large as 1 MiB, far above any one
+// token of the test payload.
+type peakReader struct {
+	r io.Reader
+}
+
+func (p *peakReader) Read(b []byte) (int, error) {
+	if len(b) >= 1<<20 {
+		panic("scanner asked for a payload-sized read")
+	}
+	return p.r.Read(b)
 }

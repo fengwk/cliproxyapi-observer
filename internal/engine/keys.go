@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"slices"
 	"time"
 
@@ -415,17 +417,25 @@ func (s *Store) Authorize(id, model string) error {
 	})
 }
 func (s *Store) Admit(a Admission) error {
-	return s.admit(a, nil)
+	return s.admit(a, nil, 0)
 }
 
 // AdmitWithBody admits one owned generation and snapshots the request-body
 // condition results needed by later usage. body is transient and is never
 // retained by the store.
 func (s *Store) AdmitWithBody(a Admission, body []byte) error {
-	return s.admit(a, body)
+	return s.admit(a, bytes.NewReader(body), len(body))
 }
 
-func (s *Store) admit(a Admission, body []byte) error {
+// AdmitWithBodyReader is AdmitWithBody for a payload of size bytes that is
+// streamed instead of held in memory, so a large request body is never copied
+// just to read a few fields. r is consumed before the call returns and is never
+// retained; a nil r means there is no body.
+func (s *Store) AdmitWithBodyReader(a Admission, r io.Reader, size int) error {
+	return s.admit(a, r, size)
+}
+
+func (s *Store) admit(a Admission, body io.Reader, size int) error {
 	if s.maintenanceActive.Load() {
 		return ErrMaintenance
 	}
@@ -488,7 +498,10 @@ func (s *Store) admit(a Admission, body []byte) error {
 	}
 	// Parsing the body is deliberately outside the store lock. The admission is
 	// already active, so completion cannot remove its correlation slot first.
-	conditions := s.pricer.SnapshotConditions(body)
+	if body == nil {
+		body = bytes.NewReader(nil)
+	}
+	conditions := s.pricer.SnapshotConditionsFrom(body, size)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {

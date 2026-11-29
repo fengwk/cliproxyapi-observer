@@ -2,6 +2,7 @@ package engine
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -48,23 +49,24 @@ func TestCaptureWithoutBodiesKeepsHeaders(t *testing.T) {
 	}
 }
 
-// The limit is the largest body any consumer accepts: price conditions or body
-// capture. Zero lets the caller skip decoding the body entirely.
-func TestRequestBodyLimitFollowsConsumers(t *testing.T) {
+// Each consumer has its own limit, so a caller streams a body only for
+// conditions that can read it and copies one only for capture that can keep
+// it. Zero means the caller can skip that work entirely.
+func TestBodyLimitsFollowConsumers(t *testing.T) {
 	s, _, p := fixture(t)
 	for _, c := range []struct {
-		name    string
-		mode    string
-		maxBody int
-		pricer  int
-		want    int
+		name          string
+		mode          string
+		maxBody       int
+		pricer        int
+		wantCondition int
+		wantCapture   int
 	}{
-		{"nothing reads a body", CaptureModeOff, 0, 0, 0},
-		{"headers capture reads none", CaptureModeHeaders, 4096, 0, 0},
-		{"body capture", CaptureModeHeadersAndBody, 4096, 0, 4096},
-		{"price conditions", CaptureModeOff, 0, 32 << 20, 32 << 20},
-		{"capture mode does not shrink price conditions", CaptureModeHeadersAndBody, 4096, 32 << 20, 32 << 20},
-		{"capture beyond price conditions", CaptureModeHeadersAndBody, 8 << 20, 1 << 20, 8 << 20},
+		{"nothing reads a body", CaptureModeOff, 0, 0, 0, 0},
+		{"headers capture keeps no body", CaptureModeHeaders, 4096, 0, 0, 0},
+		{"body capture", CaptureModeHeadersAndBody, 4096, 0, 0, 4096},
+		{"price conditions", CaptureModeOff, 0, 32 << 20, 32 << 20, 0},
+		{"the two limits are independent", CaptureModeHeadersAndBody, 8 << 20, 1 << 20, 1 << 20, 8 << 20},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p.bodyLimit = c.pricer
@@ -73,13 +75,42 @@ func TestRequestBodyLimitFollowsConsumers(t *testing.T) {
 					v.MaxBodyBytes = c.maxBody
 				}
 			})
-			if got := s.RequestBodyLimit(); got != c.want {
-				t.Fatalf("limit %d, want %d", got, c.want)
+			if got := s.ConditionBodyLimit(); got != c.wantCondition {
+				t.Fatalf("condition limit %d, want %d", got, c.wantCondition)
+			}
+			if got := s.CaptureBodyLimit(); got != c.wantCapture {
+				t.Fatalf("capture limit %d, want %d", got, c.wantCapture)
 			}
 		})
 	}
 	must(t, s.Close())
-	if got := s.RequestBodyLimit(); got != 0 {
-		t.Fatalf("closed store limit %d, want 0", got)
+	if s.ConditionBodyLimit() != 0 || s.CaptureBodyLimit() != 0 {
+		t.Fatalf("closed store limits %d/%d, want 0/0", s.ConditionBodyLimit(), s.CaptureBodyLimit())
+	}
+}
+
+// A streamed body reaches the pricer once, with its size, and yields the same
+// admission facts as AdmitWithBody. Without a body the pricer still decides
+// what "unknown" means, so it is asked with an empty stream.
+func TestAdmitWithBodyReaderStreamsToPricer(t *testing.T) {
+	s, now, p := fixture(t)
+	p.snapshot = map[string]bool{"fingerprint": true}
+	k, _ := key(t, s, KeySpec{Enabled: true})
+	const body = `{"speed":"fast"}`
+	must(t, s.AdmitWithBodyReader(Admission{RequestID: "streamed", TraceID: "streamed-trace", KeyID: k.ID, Model: "gpt-exact", At: *now}, strings.NewReader(body), len(body)))
+	if string(p.snapshotBody) != body || p.snapshotSize != len(body) {
+		t.Fatalf("pricer saw %q (%d bytes), want %q (%d)", p.snapshotBody, p.snapshotSize, body, len(body))
+	}
+	must(t, s.Complete("streamed", *now))
+	u := event(k, "streamed-usage", *now)
+	u.TraceID = "streamed-trace"
+	must(t, s.RecordUsage(u))
+	if p.facts["fingerprint"] != true {
+		t.Fatalf("quote did not receive the streamed admission facts: %v", p.facts)
+	}
+
+	must(t, s.AdmitWithBodyReader(Admission{RequestID: "bodyless", TraceID: "bodyless-trace", KeyID: k.ID, Model: "gpt-exact", At: *now}, nil, 0))
+	if len(p.snapshotBody) != 0 || p.snapshotSize != 0 {
+		t.Fatalf("a request without a body streamed %q (%d bytes)", p.snapshotBody, p.snapshotSize)
 	}
 }

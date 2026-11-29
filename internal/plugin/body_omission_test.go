@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -223,6 +224,10 @@ func TestLazyBodyMatchesEncodingJSON(t *testing.T) {
 		if r.RequestID != "r" || r.Body.Len() != size || err != nil || !bytes.Equal(got, payload) {
 			t.Fatalf("size %d: len %d, decode %d bytes, err %v", size, r.Body.Len(), len(got), err)
 		}
+		streamed, err := io.ReadAll(r.Body.Reader())
+		if err != nil || !bytes.Equal(streamed, payload) {
+			t.Fatalf("size %d: streamed %d bytes, err %v", size, len(streamed), err)
+		}
 	}
 	var escaped interceptRequest
 	if err := json.Unmarshal([]byte(`{"Body":"e30\u003d"}`), &escaped); err != nil {
@@ -231,12 +236,18 @@ func TestLazyBodyMatchesEncodingJSON(t *testing.T) {
 	if got, err := escaped.Body.Decode(); err != nil || string(got) != "{}" || escaped.Body.Len() < 2 {
 		t.Fatalf("escaped body: %q len %d err %v", got, escaped.Body.Len(), err)
 	}
+	if streamed, err := io.ReadAll(escaped.Body.Reader()); err != nil || string(streamed) != "{}" {
+		t.Fatalf("escaped body streamed %q, err %v", streamed, err)
+	}
 	var null interceptRequest
 	if err := json.Unmarshal([]byte(`{"Body":null}`), &null); err != nil || null.Body.Len() != 0 {
 		t.Fatalf("null body: len %d err %v", null.Body.Len(), err)
 	}
 	if got, err := null.Body.Decode(); got != nil || err != nil {
 		t.Fatalf("null body decoded to %q, %v", got, err)
+	}
+	if streamed, err := io.ReadAll(null.Body.Reader()); err != nil || len(streamed) != 0 {
+		t.Fatalf("null body streamed %q, err %v", streamed, err)
 	}
 	if json.Unmarshal([]byte(`{"Body":12}`), &escaped) == nil {
 		t.Fatal("non-string body accepted")
@@ -247,6 +258,51 @@ func TestLazyBodyMatchesEncodingJSON(t *testing.T) {
 	}
 	if _, err := bad.Body.Decode(); err == nil {
 		t.Fatal("malformed Base64 decoded")
+	}
+	if _, err := io.ReadAll(bad.Body.Reader()); err == nil {
+		t.Fatal("malformed Base64 streamed")
+	}
+	var badEscaped interceptRequest
+	if err := json.Unmarshal([]byte(`{"Body":"@@\u0040@"}`), &badEscaped); err != nil {
+		t.Fatalf("a malformed escaped body must not fail the envelope: %v", err)
+	}
+	if _, err := io.ReadAll(badEscaped.Body.Reader()); err == nil {
+		t.Fatal("malformed escaped Base64 streamed")
+	}
+}
+
+// Streaming is what keeps a large body out of the plugin's memory: reading it
+// end to end allocates a small fixed buffer, not a copy the size of the body,
+// while Decode has to allocate the whole payload. Other goroutines can only add
+// to an allocation count, so the least of several attempts is the reader's own.
+func TestLazyBodyReaderDoesNotCopyThePayload(t *testing.T) {
+	const (
+		size     = 8 << 20
+		attempts = 5
+	)
+	var r interceptRequest
+	if err := json.Unmarshal(mustJSON(t, pluginapi.RequestInterceptRequest{RequestID: "r", Body: bytes.Repeat([]byte("x"), size)}), &r); err != nil {
+		t.Fatal(err)
+	}
+	least := func(read func()) uint64 {
+		best := uint64(1<<63 - 1)
+		for range attempts {
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			read()
+			runtime.ReadMemStats(&after)
+			best = min(best, after.TotalAlloc-before.TotalAlloc)
+		}
+		return best
+	}
+	var streamed int64
+	streamAlloc := least(func() { streamed, _ = io.Copy(io.Discard, r.Body.Reader()) })
+	decodeAlloc := least(func() { _, _ = r.Body.Decode() })
+	if streamed != size || streamAlloc > size/8 {
+		t.Fatalf("streaming %d bytes allocated at least %d KiB, want under %d KiB", streamed, streamAlloc>>10, size/8>>10)
+	}
+	if decodeAlloc < size {
+		t.Fatalf("Decode allocated %d KiB; the comparison above proves nothing", decodeAlloc>>10)
 	}
 }
 
@@ -293,9 +349,10 @@ func updateSettings(t *testing.T, m *Manager, change func(*engine.Settings)) eng
 	return settings
 }
 
-// A body is decoded only when something can use a body of that size, and an
-// undecoded body still reports how large it was.
-func TestOwnedBodyIsDecodedOnlyWhenUsable(t *testing.T) {
+// A body is streamed or copied only for a feature that can use a body of that
+// size, and an untouched body still reports how large it was. Price conditions
+// stream it; only capture makes a copy, and only up to its own limit.
+func TestOwnedBodyIsPreparedOnlyWhenUsable(t *testing.T) {
 	m, _ := registeredManager(t, 7, "")
 	body := func(n int) lazyBody {
 		var b lazyBody
@@ -304,40 +361,44 @@ func TestOwnedBodyIsDecodedOnlyWhenUsable(t *testing.T) {
 		}
 		return b
 	}
-	inspect := func(n int) (decoded bool, size int, inspected bool) {
+	prepare := func(n int) requestBody {
 		m.mu.RLock()
 		defer m.mu.RUnlock()
-		b, size, inspected := m.requestBodyLocked(body(n))
-		return b != nil, size, inspected
+		return m.requestBodyLocked(body(n))
 	}
-	if decoded, size, inspected := inspect(100); decoded || size != 100 || !inspected {
-		t.Fatalf("no consumer: decoded=%v size=%d inspected=%v", decoded, size, inspected)
+	check := func(label string, n int, wantSize int, wantStream, wantCopy bool) {
+		t.Helper()
+		rb := prepare(n)
+		if !rb.Inspected || rb.Size != wantSize || (rb.Snapshot != nil) != wantStream || (rb.Capture != nil) != wantCopy {
+			t.Fatalf("%s: size=%d inspected=%v stream=%v copy=%v, want size=%d stream=%v copy=%v",
+				label, rb.Size, rb.Inspected, rb.Snapshot != nil, rb.Capture != nil, wantSize, wantStream, wantCopy)
+		}
 	}
+	check("no consumer", 100, 100, false, false)
 	updateSettings(t, m, func(s *engine.Settings) { s.CaptureMode, s.CaptureEnabled = engine.CaptureModeHeaders, true })
-	if decoded, _, _ := inspect(100); decoded {
-		t.Fatal("headers capture decoded a body")
-	}
+	check("headers capture keeps no body", 100, 100, false, false)
+
 	settings := updateSettings(t, m, func(s *engine.Settings) {
 		s.CaptureMode, s.CaptureEnabled, s.MaxBodyBytes = engine.CaptureModeHeadersAndBody, true, 64
 	})
-	if decoded, size, _ := inspect(settings.MaxBodyBytes); !decoded || size != settings.MaxBodyBytes {
-		t.Fatalf("capturable body: decoded=%v size=%d", decoded, size)
-	}
-	if decoded, size, _ := inspect(settings.MaxBodyBytes + 1); decoded || size != settings.MaxBodyBytes+1 {
-		t.Fatalf("oversized body: decoded=%v size=%d", decoded, size)
-	}
+	check("body capture copies a small body", settings.MaxBodyBytes, settings.MaxBodyBytes, false, true)
+	check("body capture skips a larger one", settings.MaxBodyBytes+1, settings.MaxBodyBytes+1, false, false)
+
 	updateSettings(t, m, func(s *engine.Settings) {
 		s.CaptureMode, s.CaptureEnabled, s.Pricing = engine.CaptureModeOff, false, bodyPricing(t)
 	})
-	if decoded, size, _ := inspect(1 << 16); !decoded || size != 1<<16 {
-		t.Fatalf("requestBody price condition: decoded=%v size=%d", decoded, size)
-	}
-	if decoded, _, _ := inspect(0); decoded {
-		t.Fatal("an absent body was decoded")
-	}
+	check("a price condition streams, never copies", 1<<16, 1<<16, true, false)
+	check("an absent body has nothing to stream", 0, 0, false, false)
+
+	updateSettings(t, m, func(s *engine.Settings) {
+		s.CaptureMode, s.CaptureEnabled, s.MaxBodyBytes = engine.CaptureModeHeadersAndBody, true, 64
+	})
+	check("the two features are independent", 64, 64, true, true)
+	check("a body only the condition can read", 1<<16, 1<<16, true, false)
 }
 
-// With inspection off nothing is read or decoded, whatever the host still sends.
+// With inspection off nothing is read, streamed or copied, whatever the host
+// still sends.
 func TestInspectionOffNeverReadsBodies(t *testing.T) {
 	m, _ := registeredManager(t, 6, "inspect_request_body: false\n")
 	updateSettings(t, m, func(s *engine.Settings) {
@@ -348,10 +409,10 @@ func TestInspectionOffNeverReadsBodies(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.mu.RLock()
-	body, size, inspected := m.requestBodyLocked(b)
+	rb := m.requestBodyLocked(b)
 	m.mu.RUnlock()
-	if body != nil || size != 0 || inspected {
-		t.Fatalf("inspection off: body=%q size=%d inspected=%v", body, size, inspected)
+	if rb.Size != 0 || rb.Inspected || rb.Snapshot != nil || rb.Capture != nil {
+		t.Fatalf("inspection off: %+v", rb)
 	}
 }
 

@@ -5,6 +5,7 @@ package pricing
 import (
 	"context"
 	"errors"
+	"io"
 	"time"
 )
 
@@ -266,8 +267,11 @@ type ModelIdentity struct {
 type Pricer interface {
 	Quote(string, string, Tokens, time.Time, string) (Quote, error)
 	QuoteWithFacts(string, string, UsageFacts) (Quote, error)
-	SnapshotConditions([]byte) map[string]bool
-	// RequestBodyLimit is the largest request body SnapshotConditions can
+	// SnapshotConditionsFrom evaluates the configured requestBody conditions
+	// against size bytes of JSON streamed from the reader. The reader is
+	// consumed before the call returns and never retained.
+	SnapshotConditionsFrom(io.Reader, int) map[string]bool
+	// RequestBodyLimit is the largest request body SnapshotConditionsFrom can
 	// evaluate; zero means no configured condition reads a body.
 	RequestBodyLimit() int
 	Observe(string, string)

@@ -387,21 +387,28 @@ func (s *Store) Capture(v CaptureInput) bool {
 	}
 }
 
-// RequestBodyLimit returns the largest request body any consumer can use:
-// requestBody price conditions or headers_and_body capture. Zero means no
-// consumer needs a body, so callers can skip decoding it entirely.
-func (s *Store) RequestBodyLimit() int {
-	limit := s.pricer.RequestBodyLimit()
+// ConditionBodyLimit returns the largest request body requestBody price
+// conditions can evaluate. Zero means no configured condition reads a body, so
+// callers need not stream it at all.
+func (s *Store) ConditionBodyLimit() int {
 	s.mu.Lock()
-	mode, maxBody, closed := s.settings.CaptureMode, s.settings.MaxBodyBytes, s.closed
+	closed := s.closed
 	s.mu.Unlock()
 	if closed {
 		return 0
 	}
-	if mode == CaptureModeHeadersAndBody && maxBody > limit {
-		limit = maxBody
+	return s.pricer.RequestBodyLimit()
+}
+
+// CaptureBodyLimit returns the largest request body headers_and_body capture
+// stores. Zero means capture keeps no bodies, so callers need not copy one.
+func (s *Store) CaptureBodyLimit() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.settings.CaptureMode != CaptureModeHeadersAndBody {
+		return 0
 	}
-	return limit
+	return s.settings.MaxBodyBytes
 }
 
 // buildCapture turns one accepted request into an envelope without touching the
