@@ -3,7 +3,7 @@ module github.com/fengwk/cliproxyapi-observer
 go 1.26.10
 
 require (
-	github.com/router-for-me/CLIProxyAPI/v8 v8.1.4
+	github.com/router-for-me/CLIProxyAPI/v8 v8.1.7
 	go.etcd.io/bbolt v1.5.0
 	golang.org/x/net v0.63.0
 	gopkg.in/yaml.v3 v3.0.1
