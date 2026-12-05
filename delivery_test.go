@@ -44,7 +44,7 @@ func TestDeliveryBuildVersion(t *testing.T) {
 	fallback.Dir = t.TempDir()
 	fallback.Env = append(os.Environ(), "PLUGIN_VERSION=")
 	out, err := fallback.Output()
-	if err != nil || strings.TrimSpace(string(out)) != "1.3.1-dev" {
+	if err != nil || strings.TrimSpace(string(out)) != "1.3.4-dev" {
 		t.Fatalf("fallback version %q, error %v", out, err)
 	}
 	for _, tc := range []struct {
@@ -68,7 +68,8 @@ func TestDeliveryBuildVersion(t *testing.T) {
 		{"v1.2.0", "1.2.0"},
 		{"v1.3.0", "1.3.0"},
 		{"v1.3.1", "1.3.1"},
-		{"1.3.1-dev+test", "1.3.1-dev+test"},
+		{"v1.3.4", "1.3.4"},
+		{"1.3.4-dev+test", "1.3.4-dev+test"},
 		{"not-a-version", ""},
 	} {
 		cmd := exec.Command("bash", "scripts/plugin-version.sh")

@@ -1,6 +1,6 @@
 # Observer 当前开发实现说明
 
-本文件描述 v1.3.1 当前实现；`REFACTOR-next.md` 是历史需求设计，
+本文件描述 v1.3.4 当前实现；`REFACTOR-next.md` 是历史需求设计，
 v0.6/v0.7/v0.8 发布说明保留各版本历史行为。当前采用最小非独占认证共存，
 详见 [认证与模型权限](model-policy.md)，不接管 CPA 的原生凭据或实时令牌。
 
@@ -28,7 +28,7 @@ v0.6/v0.7/v0.8 发布说明保留各版本历史行为。当前采用最小非�
 
 ## 认证范围与 SDK 限制
 
-- SDK 锁定 `CLIProxyAPI/v8 v8.1.4`，HTTP 最低宿主仍为 CPA v8.0.30 / 插件 schema 6。
+- SDK 锁定 `CLIProxyAPI/v8 v8.1.8`，HTTP 最低宿主仍为 CPA v8.0.30 / 插件 schema 6。
   宿主报告 schema ≥7 时注册 schema 7，并声明省略 Observer 用不到的请求体
   （见 [大请求体与内存](request-body-memory.md)）；不使用正文修改能力，不修改 CPA 核心。
 - 原生 Claude 的输出计数已包含思考；插件桥没有标准化细分时，只有非负原始计数、
@@ -167,6 +167,8 @@ field 为 `model|key_id|provider|auth_index`，返回
 override 按数组顺序应用、later wins，所有匹配倍率依次复合；缺少计算事实返回 0，
 非法配置/溢出/真实存储故障报错。缺价统一为 `source=zero`、成本 0，不再存在
 “未定价”计数或补价流程。models.dev v1/v2 独立适配，默认 v2，不自动混合或回退。
+v2 忽略不参与文本 Token 计费的费用项；遇到无法识别的计价条件，跳过整条规则并给出提示，
+不丢弃可用费率，也不把 Batch 折扣套给普通请求。
 preview、Snapshot、Quote 使用同一个 resolver；完整定义、原因/候选、目录身份和
 支持问题由服务端提供。未知数据仍显示 `—`，确认的免费价才显示 0。目录故障保留
 最后有效快照，入库报价固定，之后改映射/目录/手动价都不重算历史。
@@ -183,7 +185,7 @@ preview、Snapshot、Quote 使用同一个 resolver；完整定义、原因/候�
 2. 备份**整个数据目录**与匹配旧插件二进制，并核实可读取。
    不要在线普通复制正在写入的 bbolt 文件。
 3. 确认采用认证共存策略，且 CPA/Observer 使用不同凭据。
-4. v1.3.1 继续使用 **schema3 / `observer_features=4`**。从 v1.0.0–v1.0.4 升级无需重建库，
+4. v1.3.4 继续使用 **schema3 / `observer_features=4`**。从 v1.0.0–v1.0.4 升级无需重建库，
    但新版打开后旧版会拒绝该库。schema2 及更早数据库仍被明确拒绝，不迁移、不双读、
    不就地补价；仅从这些旧版升级时需安排新数据库路径并重新创建 Key 与价格配置。
    发布过程不自动删除、覆盖或修改生产数据库。
@@ -207,7 +209,7 @@ make frontend
 CPA_MANAGEMENT_HTML=/absolute/temp/management.html make browser
 OBSERVER_BROWSER=1 CPA_BINARY=/absolute/temp/cpa-v8.0.30 \
   CPA_TEST_ARTIFACTS=/absolute/temp/report-30 make integration
-# 换成 cpa-v8.1.4 与独立 report-814 再执行；不沿用旧发布证据。
+# 换成当前最新稳定 CPA v8 与独立报告目录再执行；不沿用旧发布证据。
 ```
 
 `load` 使用 1 万/10 万真实 gzip 元数据、36500 个日维度、并发准入，

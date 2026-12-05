@@ -58,7 +58,7 @@ Codex `response-steering` 会让追加帧共用原请求的生命周期，Observ
 
 ## 宿主边界与验证
 
-SDK 锁定 `CLIProxyAPI/v8 v8.1.4`。HTTP 最低支持 CPA v8.0.30；宿主报告 schema 6 时插件注册 schema 6，
+SDK 锁定 `CLIProxyAPI/v8 v8.1.8`。HTTP 最低支持 CPA v8.0.30；宿主报告 schema 6 时插件注册 schema 6，
 报告 schema ≥7 时注册 schema 7 并声明省略用不到的请求体（见 [大请求体与内存](request-body-memory.md)）。
 WebSocket 仅在宿主报告 schema ≥7 时开放（首个符合条件的版本是 CPA v8.0.44）。
 v8.0.39 起已有逐轮认证，但与更旧宿主同报 schema 6，插件无法安全区分。管理 `/health` 的
