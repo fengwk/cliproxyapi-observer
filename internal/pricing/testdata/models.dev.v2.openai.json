@@ -1,0 +1,33 @@
+{
+  "openai": {
+    "models": {
+      "gpt-6-luna": {
+        "canonical_id": "openai/gpt-6-luna",
+        "cost": {
+          "text": {
+            "input": {
+              "price": 0.1,
+              "cache": { "read": 0.01, "write": { "30m": 0.125, "12h": 0.25 } },
+              "overrides": [
+                { "when": { "context": { "gt": 272000 } }, "price": 0.2, "cache": { "read": 0.02, "write": { "30m": 0.25, "12h": 0.5 } } }
+              ]
+            },
+            "output": {
+              "price": 0.5,
+              "overrides": [
+                { "when": { "context": { "gt": 272000 } }, "price": 0.75 }
+              ]
+            }
+          },
+          "web_search": { "price": 10 },
+          "multipliers": [
+            { "when": { "service_tier": { "equals": "priority" } }, "factor": { "text": 2 } },
+            { "when": { "service_tier": { "equals": "flex" } }, "factor": { "text": 0.5 } },
+            { "when": { "not": { "region": { "equals": "global" } } }, "factor": { "text": 1.1 } },
+            { "when": { "batch": { "equals": true } }, "factor": { "text": 0.5 } }
+          ]
+        }
+      }
+    }
+  }
+}

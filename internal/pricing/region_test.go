@@ -97,8 +97,8 @@ func TestV2NestedRegionMultiplierSkipsWholeRule(t *testing.T) {
 }
 
 // Region tolerance is limited to the multiplier import path. Unsupported
-// fields, malformed region operators, bad factors and override region
-// conditions must still invalidate the whole model price.
+// conditions in the supported syntax, malformed region operators, bad
+// factors and regional text overrides must still invalidate the model price.
 func TestV2RegionMultiplierValidationStillRejects(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -106,14 +106,9 @@ func TestV2RegionMultiplierValidationStillRejects(t *testing.T) {
 		issue string
 	}{
 		{
-			name:  "unknown condition field",
-			cost:  `{"text":{"input":{"price":1},"output":{"price":2}},"multipliers":[{"when":{"region":{"equals":"us"},"future":true},"factor":1.1}]}`,
+			name:  "invalid nested supported condition",
+			cost:  `{"text":{"input":{"price":1},"output":{"price":2}},"multipliers":[{"when":{"all":[{"region":{"equals":"us"}},{"context":{"gt":"bad"}}]},"factor":1.1}]}`,
 			issue: "unsupported_condition",
-		},
-		{
-			name:  "unsupported nested condition",
-			cost:  `{"text":{"input":{"price":1},"output":{"price":2}},"multipliers":[{"when":{"all":[{"region":{"equals":"us"}},{"thinking":{"equals":true}}]},"factor":1.1}]}`,
-			issue: "unsupported_condition_field:thinking",
 		},
 		{
 			name:  "invalid region operator",
@@ -148,7 +143,7 @@ func TestV2RegionMultiplierValidationStillRejects(t *testing.T) {
 			}
 		})
 	}
-	if _, issues, ok := parseV2Condition(json.RawMessage(`{"region":{"equals":"us"}}`)); ok ||
+	if _, issues, ok := parseV2Condition(json.RawMessage(`{"region":{"equals":"us"}}`), false); ok ||
 		!contains(issues, "unsupported_condition_field:region") {
 		t.Fatalf("strict condition parsing accepted region: %v, %v", issues, ok)
 	}

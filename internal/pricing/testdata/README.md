@@ -38,3 +38,9 @@ the v2 catalog inspected on 2026-10-30 (catalog SHA-256
 the base input/output/cache rates, `5m`/`1h` cache-write prices, the fast
 service-tier multiplier and the `region: "us"` multiplier used to verify that
 only the region-gated rule is omitted.
+
+`models.dev.v2.openai.json` retains `openai/gpt-6-luna`'s canonical ID and cost
+object from the v2 catalog inspected on 2026-12-05 (catalog SHA-256
+`8b6f17413fc82b56e3dedd9c9cbe6bf2a222c5d627e406b9ef74b72414907fa7`). It covers
+importing the 272k context boundary, TTL cache prices and service tiers without
+charging an inapplicable Batch discount on an ordinary request.

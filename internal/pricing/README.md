@@ -115,15 +115,26 @@ The UI uses `JSON.rawJSON` and `JSON.parse` reviver `context.source` so exact
 numbers never pass through JavaScript Number; a browser without those APIs must
 explicitly refuse to load or save numeric conditions.
 
-## Region-gated multipliers
+## models.dev v2 catalog pricing
+
+Import only the text-token cost dimensions. Extra cost dimensions and
+non-text factors are not billed or used to decide whether a text quote has
+all its facts. As specified by v2, an unrecognized field anywhere in a price
+rule's `when` tree drops the **entire** override or multiplier, never just
+one predicate. For example, a Batch discount cannot affect ordinary requests.
+The definition keeps the base rates and usable rules in their original order.
+`catalog_rule_ignored` warns that a skipped rule may change the upstream
+charge. Known but malformed text pricing data is still rejected.
+
+### Region-gated multipliers
 
 The public v2 catalog sometimes gates a multiplier on the upstream region.
 Observer has no runtime region fact, so at import a multiplier whose complete
 condition tree contains a valid `region` `equals`/`in` leaf is omitted as one
 whole rule. The condition tree and factor are still parsed with the normal
-depth, node, list, field-whitelist and factor-range checks; malformed or
-unknown conditions, invalid factors and region conditions in price overrides
-still reject the model price. Other multipliers keep their order and
+depth, node, list and factor-range checks; malformed recognized conditions,
+invalid text factors and region conditions in text price overrides still
+reject the model price. Other multipliers keep their order and
 source-index IDs, and base, TTL and override rates are unchanged. Such a price
 is still supported and carries `region_multiplier_ignored`; the UI must warn
 that measured cost and quota deductions may stay below the actual upstream

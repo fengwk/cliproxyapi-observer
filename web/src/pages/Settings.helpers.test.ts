@@ -104,6 +104,8 @@ describe('Settings.helpers', () => {
       expect(pricingIssuesLabel(['web_search_cost_not_included'])).toBe('网页搜索附加费用未计入 Token 价格');
       expect(pricingIssuesLabel(['region_multiplier_ignored']))
         .toBe('已忽略地区倍率，统计费用及额度扣费可能低于实际上游费用');
+      expect(pricingIssuesLabel(['catalog_cost_ignored', 'catalog_rule_ignored']))
+        .toBe('目录中其他费用项未计入文本 Token 价格；已跳过无法识别的计价规则，统计费用和额度扣费可能与上游不同');
       expect(pricingIssuesLabel(['unsupported_condition', 'unsupported_condition_field:region']))
         .toBe('缺少上游实际地区，无法判定地区价格规则；请手工配置适用价格');
       expect(pricingIssuesLabel(['future_issue'])).toBe('目录适配诊断：future_issue');

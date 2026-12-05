@@ -1057,14 +1057,13 @@ describe('SettingsPage', () => {
     expect(screen.getByText('gpt-4o', { selector: 'strong' })).toBe(row);
   });
 
-  // A rejected main price must not masquerade as free. A candidate whose only
-  // limitation is an ignored region multiplier remains importable with its
-  // underestimate warning, while genuinely unsupported candidates stay blocked.
-  it('distinguishes usable region-multiplier warnings from rejected candidates without fake zero quotes', async () => {
+  // Skipped catalog rules warn without blocking usable candidates. Invalid
+  // prices still cannot be imported or shown as free.
+  it('distinguishes usable catalog-rule warnings from rejected candidates without fake zero quotes', async () => {
     const google = {
       ...initialPreview.items[0], model: 'gemini-3.8-flash', provider: 'google',
       definition: { ...manualDefinition, base: { ...manualDefinition.base, input: 750000, output: 3750000 } },
-      support_issues: ['web_search_cost_not_included'],
+      support_issues: ['web_search_cost_not_included', 'catalog_rule_ignored'],
     };
     const vertex = {
       ...google, provider: 'google-vertex',
@@ -1094,6 +1093,7 @@ describe('SettingsPage', () => {
     const bad = screen.getByText('opencode / character-priced').closest('.settings-row')!;
     expect(good).toHaveTextContent('输入 $0.75 · 输出 $3.75');
     expect(good).toHaveTextContent('网页搜索附加费用未计入 Token 价格');
+    expect(good).toHaveTextContent('已跳过无法识别的计价规则');
     expect(within(good as HTMLElement).getByRole('button', { name: '加入草稿' })).toBeEnabled();
     expect(region).toHaveTextContent('已忽略地区倍率，统计费用及额度扣费可能低于实际上游费用');
     expect(within(region as HTMLElement).getByRole('button', { name: '加入草稿' })).toBeEnabled();

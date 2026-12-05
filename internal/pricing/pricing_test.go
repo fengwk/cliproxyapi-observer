@@ -126,8 +126,8 @@ func TestV1V2EquivalentDefinition(t *testing.T) {
 }
 
 // V2 text prices, TTL writes, field overrides and service-tier/date
-// multipliers are adapted without binary floating point. Unsupported
-// conditions yield an unusable zero candidate, not a silently partial price.
+// multipliers are adapted without binary floating point. An unrecognized
+// condition skips the override without applying an unconditional patch.
 func TestV2AdapterOverridesTTLAndUnsupportedConditions(t *testing.T) {
 	entries, err := parseCatalog(loadFixture(t, "models.dev.v2.sample.json"), SourceV2)
 	if err != nil {
@@ -169,8 +169,9 @@ func TestV2AdapterOverridesTTLAndUnsupportedConditions(t *testing.T) {
 		t.Fatal("character price imported as tokens", character)
 	}
 	override, ok := index.exactEntry("unsupported-override", "opencode")
-	if !ok || override.Supported || override.Definition.Base.Input != 0 || !contains(override.SupportIssues, "unsupported_condition") {
-		t.Fatal("unsupported override imported", override)
+	if !ok || !override.Supported || override.Definition.Base.Input != 1_000_000 || len(override.Definition.Overrides) != 0 ||
+		!contains(override.SupportIssues, "catalog_rule_ignored") {
+		t.Fatal("override with an unrecognized condition should leave the base price usable", override)
 	}
 	duplicate, ok := index.exactEntry("duplicate-ttl", "opencode")
 	if !ok || duplicate.Supported || !contains(duplicate.SupportIssues, "duplicate_cache_write_ttl") {
@@ -442,17 +443,17 @@ func TestV2ConditionParseBounds(t *testing.T) {
 	for i := 0; i < maxConditionDepth; i++ {
 		valid = `{"not":` + valid + `}`
 	}
-	if _, _, ok := parseV2Condition([]byte(valid)); !ok {
+	if _, _, ok := parseV2Condition([]byte(valid), false); !ok {
 		t.Fatal("condition at depth limit rejected")
 	}
 	tooDeep := `{"not":` + valid + `}`
-	if _, _, ok := parseV2Condition([]byte(tooDeep)); ok {
+	if _, _, ok := parseV2Condition([]byte(tooDeep), false); ok {
 		t.Fatal("condition beyond depth limit accepted")
 	}
 
 	branch := `{"all":[` + strings.Repeat(`{"context":{"gt":1}},`, 15) + `{"context":{"gt":1}}]}`
 	nodeHeavy := `{"all":[` + strings.Repeat(branch+`,`, 3) + branch + `]}`
-	if _, _, ok := parseV2Condition([]byte(nodeHeavy)); ok {
+	if _, _, ok := parseV2Condition([]byte(nodeHeavy), false); ok {
 		t.Fatal("condition beyond node limit accepted")
 	}
 }

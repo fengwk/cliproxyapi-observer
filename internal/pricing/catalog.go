@@ -381,11 +381,19 @@ func parseV2Definition(raw json.RawMessage) (PricingDefinition, []string, bool) 
 	if len(raw) == 0 || jsonNull(raw) {
 		return def, nil, true
 	}
-	fields, ok := strictKeys(raw, v2CostKeys)
+	fields, ok := objectFields(raw)
 	if !ok {
 		return def, []string{"unsupported_cost_field"}, false
 	}
 	issues := []string{}
+	// The v2 cost envelope has separate dimensions. Extra ones do not change
+	// how we read text rates, but their fees are not part of our quote.
+	for key := range fields {
+		if !v2CostKeys[key] {
+			issues = append(issues, "catalog_cost_ignored")
+			break
+		}
+	}
 	for _, key := range []string{"audio", "image", "video"} {
 		if value, present := fields[key]; present && !jsonNull(value) {
 			issues = append(issues, "non_text_cost_ignored")
@@ -609,19 +617,19 @@ func parseV2InputOverrides(raw json.RawMessage) ([]Override, []string, bool) {
 		return nil, []string{"invalid_overrides"}, false
 	}
 	out := make([]Override, 0, len(elements))
+	var issues []string
 	for i, element := range elements {
 		fields, ok := strictKeys(element, v2InputOverKeys)
 		if !ok {
 			return nil, []string{"unsupported_override"}, false
 		}
-		when := Condition{}
-		if rawWhen, exists := fields["when"]; exists {
-			var supported bool
-			var conditionIssues []string
-			when, conditionIssues, supported = parseV2Condition(rawWhen)
-			if !supported {
-				return nil, conditionIssues, false
-			}
+		when, conditionIssues, ok := parseV2Condition(fields["when"], false)
+		issues = append(issues, conditionIssues...)
+		if !ok {
+			return nil, issues, false
+		}
+		if len(conditionIssues) > 0 {
+			continue
 		}
 		patch := RatePatch{}
 		if _, present := fields["price"]; present {
@@ -657,7 +665,7 @@ func parseV2InputOverrides(raw json.RawMessage) ([]Override, []string, bool) {
 		}
 		out = append(out, Override{ID: "input-" + strconv.Itoa(i), When: when, Rates: patch})
 	}
-	return out, nil, true
+	return out, issues, true
 }
 
 func parseV2Output(raw json.RawMessage, base *RateSet) (RateSet, []string, bool) {
@@ -694,19 +702,19 @@ func parseV2OutputOverrides(raw json.RawMessage) ([]Override, []string, bool) {
 		return nil, []string{"invalid_overrides"}, false
 	}
 	out := make([]Override, 0, len(elements))
+	var issues []string
 	for i, element := range elements {
 		fields, ok := strictKeys(element, v2OutputOverKeys)
 		if !ok {
 			return nil, []string{"unsupported_override"}, false
 		}
-		when := Condition{}
-		if rawWhen, exists := fields["when"]; exists {
-			var supported bool
-			var conditionIssues []string
-			when, conditionIssues, supported = parseV2Condition(rawWhen)
-			if !supported {
-				return nil, conditionIssues, false
-			}
+		when, conditionIssues, ok := parseV2Condition(fields["when"], false)
+		issues = append(issues, conditionIssues...)
+		if !ok {
+			return nil, issues, false
+		}
+		if len(conditionIssues) > 0 {
+			continue
 		}
 		patch := RatePatch{}
 		if _, present := fields["price"]; present {
@@ -728,7 +736,7 @@ func parseV2OutputOverrides(raw json.RawMessage) ([]Override, []string, bool) {
 		}
 		out = append(out, Override{ID: "output-" + strconv.Itoa(i), When: when, Rates: patch})
 	}
-	return out, nil, true
+	return out, issues, true
 }
 
 func parseV2Multipliers(raw json.RawMessage) ([]Multiplier, []string, bool) {
@@ -743,28 +751,24 @@ func parseV2Multipliers(raw json.RawMessage) ([]Multiplier, []string, bool) {
 		if !ok {
 			return nil, []string{"unsupported_multiplier"}, false
 		}
-		when := Condition{}
-		regionMultiplier := false
-		if rawWhen, exists := fields["when"]; exists {
-			var supported bool
-			var conditionIssues []string
-			when, conditionIssues, supported, regionMultiplier = parseV2ConditionContext(rawWhen, true)
-			if !supported {
-				return nil, append(issues, conditionIssues...), false
-			}
+		factors, factorIssues, ok := parseV2Factor(fields["factor"])
+		issues = append(issues, factorIssues...)
+		if !ok {
+			return nil, issues, false
 		}
-		factors, factorIssues, supported := parseV2Factor(fields["factor"])
-		if !supported {
-			return nil, append(issues, factorIssues...), false
-		}
-		// A valid region-gated rule cannot be evaluated without the upstream
-		// region fact. Skip the whole rule, but only after its condition and
-		// factor passed the same strict validation as every other multiplier.
-		if regionMultiplier {
-			issues = append(issues, "region_multiplier_ignored")
+		// A multiplier with no text factors cannot change a text quote. Its
+		// condition needn't be understood (or evaluated using missing facts).
+		if factors == (FactorSet{}) {
 			continue
 		}
-		issues = append(issues, factorIssues...)
+		when, conditionIssues, ok := parseV2Condition(fields["when"], true)
+		issues = append(issues, conditionIssues...)
+		if !ok {
+			return nil, issues, false
+		}
+		if len(conditionIssues) > 0 {
+			continue
+		}
 		out = append(out, Multiplier{ID: "multiplier-" + strconv.Itoa(i), When: when, Factors: factors})
 	}
 	return out, uniqueStrings(issues), true
@@ -772,18 +776,21 @@ func parseV2Multipliers(raw json.RawMessage) ([]Multiplier, []string, bool) {
 
 func parseV2Factor(raw json.RawMessage) (FactorSet, []string, bool) {
 	if len(raw) == 0 || jsonNull(raw) {
-		return FactorSet{}, nil, false
+		return FactorSet{}, []string{"invalid_multiplier_factor"}, false
 	}
 	if raw[0] != '{' {
 		return scalarFactor(raw)
 	}
-	fields, ok := strictKeys(raw, map[string]bool{"text": true, "audio": true})
+	fields, ok := objectFields(raw)
 	if !ok {
 		return FactorSet{}, []string{"unsupported_multiplier_factor"}, false
 	}
-	issues := []string{}
-	if _, present := fields["audio"]; present {
-		issues = append(issues, "non_text_multiplier_ignored")
+	var issues []string
+	for key := range fields {
+		if key != "text" {
+			issues = append(issues, "non_text_multiplier_ignored")
+			break
+		}
 	}
 	textRaw, ok := fields["text"]
 	if !ok || jsonNull(textRaw) {
@@ -900,28 +907,40 @@ func factorString(raw json.RawMessage) (string, bool) {
 }
 
 type v2ConditionParseContext struct {
-	nodes            int
-	unsupportedField string
-	allowRegion      bool
-	regionSeen       bool
+	nodes        int
+	allowRegion  bool
+	regionSeen   bool
+	badRegion    bool
+	unknownField bool
 }
 
-func parseV2Condition(raw json.RawMessage) (Condition, []string, bool) {
-	cond, issues, supported, _ := parseV2ConditionContext(raw, false)
-	return cond, issues, supported
-}
-
-func parseV2ConditionContext(raw json.RawMessage, allowRegion bool) (Condition, []string, bool, bool) {
+// On success, diagnostics mean the caller must skip the entire rule. This is
+// models.dev v2's rule for unknown condition keys: deleting a predicate alone
+// could turn a conditional surcharge or discount into an unconditional one.
+func parseV2Condition(raw json.RawMessage, allowRegion bool) (Condition, []string, bool) {
+	if len(raw) == 0 {
+		return Condition{}, nil, true
+	}
 	ctx := &v2ConditionParseContext{allowRegion: allowRegion}
-	cond, supported := parseV2ConditionDepth(raw, 0, ctx)
-	if supported {
-		return cond, nil, true, ctx.regionSeen
+	cond, ok := parseV2ConditionDepth(raw, 0, ctx)
+	if !ok {
+		issues := []string{"unsupported_condition"}
+		if ctx.badRegion {
+			issues = append(issues, "unsupported_condition_field:region")
+		}
+		return Condition{}, issues, false
 	}
-	issues := []string{"unsupported_condition"}
-	if ctx.unsupportedField != "" {
-		issues = append(issues, "unsupported_condition_field:"+ctx.unsupportedField)
+	var issues []string
+	if ctx.regionSeen {
+		issues = append(issues, "region_multiplier_ignored")
 	}
-	return Condition{}, issues, false, false
+	if ctx.unknownField {
+		issues = append(issues, "catalog_rule_ignored")
+	}
+	if len(issues) > 0 {
+		return Condition{}, issues, true
+	}
+	return cond, nil, true
 }
 
 // parseV2ConditionDepth bounds recursion before decoding a condition so a
@@ -931,13 +950,16 @@ func parseV2ConditionDepth(raw json.RawMessage, depth int, ctx *v2ConditionParse
 	if depth > maxConditionDepth || ctx.nodes > maxConditionNodes {
 		return Condition{}, false
 	}
-	fields, ok := strictKeys(raw, map[string]bool{
-		"context": true, "service_tier": true, "date": true, "utc_days": true,
-		"utc_hours": true, "all": true, "any": true, "not": true,
-		"thinking": true, "region": true, "holiday": true, "utc_dates": true,
-	})
+	fields, ok := objectFields(raw)
 	if !ok {
 		return Condition{}, false
+	}
+	for key := range fields {
+		switch key {
+		case "context", "service_tier", "date", "utc_days", "utc_hours", "all", "any", "not", "region":
+		default:
+			ctx.unknownField = true
+		}
 	}
 	cond := Condition{}
 	if rawCtx, ok := fields["context"]; ok {
@@ -1062,18 +1084,10 @@ func parseV2ConditionDepth(raw json.RawMessage, depth int, ctx *v2ConditionParse
 	}
 	if rawRegion, ok := fields["region"]; ok {
 		if !ctx.allowRegion || !validRegionCondition(rawRegion) {
-			ctx.unsupportedField = "region"
+			ctx.badRegion = true
 			return Condition{}, false
 		}
 		ctx.regionSeen = true
-	}
-	// thinking/holiday/utc_dates cannot be represented by the internal fact
-	// set. Treating them as always-true would silently change the price.
-	for _, key := range []string{"thinking", "holiday", "utc_dates"} {
-		if _, present := fields[key]; present {
-			ctx.unsupportedField = key
-			return Condition{}, false
-		}
 	}
 	if !validCondition(cond, 0, new(int)) {
 		return Condition{}, false

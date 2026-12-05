@@ -91,8 +91,8 @@ func TestV2GeminiTextPricingAndAncillaryCosts(t *testing.T) {
 	}
 }
 
-// Scalar text factors use the existing exact factor validation. Unknown cost
-// dimensions still fail closed; adding one known fee is not a blanket bypass.
+// Scalar text factors use the existing exact factor validation, even when
+// accompanied by unused factors for other cost dimensions.
 func TestV2ScalarTextFactorValidation(t *testing.T) {
 	factors, issues, ok := parseV2Factor(json.RawMessage(`{"text":1.25,"audio":2}`))
 	if !ok || !contains(issues, "non_text_multiplier_ignored") {
@@ -109,9 +109,5 @@ func TestV2ScalarTextFactorValidation(t *testing.T) {
 				t.Fatal("invalid text factor accepted", raw)
 			}
 		})
-	}
-	if _, issues, ok := parseV2Definition(json.RawMessage(`{"text":{"input":{"price":1}},"future_token_price":2}`)); ok ||
-		!contains(issues, "unsupported_cost_field") {
-		t.Fatal("unknown cost accepted", issues, ok)
 	}
 }
