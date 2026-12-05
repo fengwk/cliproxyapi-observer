@@ -81,7 +81,7 @@ func TestV1AdapterNormalizesTiersAndZeroDefaults(t *testing.T) {
 		*legacy.Definition.Overrides[0].Rates.Input != 4_000_000 {
 		t.Fatal(legacy)
 	}
-	// Equally-valued tier and legacy objects deduplicate instead of doubling.
+	// A generated legacy field does not add a second tier.
 	aihubmix, ok := index.exactEntry("grok-4.7", "aihubmix")
 	if !ok || !aihubmix.Supported || len(aihubmix.Definition.Overrides) != 1 {
 		t.Fatal(aihubmix)
@@ -98,25 +98,52 @@ func TestV1AdapterNormalizesTiersAndZeroDefaults(t *testing.T) {
 	if !ok || bad.Supported || bad.Definition.Base.Input != 0 {
 		t.Fatal("unrepresentable tier was partially imported", bad)
 	}
+	// An explicit tier is authoritative even if the legacy copy disagrees.
 	conflict, ok := index.exactEntry("conflict-tier", "fixture")
-	if !ok || conflict.Supported || !contains(conflict.SupportIssues, "conflicting_context_tier") {
-		t.Fatal("conflicting tier spellings accepted", conflict)
+	if !ok || !conflict.Supported || len(conflict.Definition.Overrides) != 1 ||
+		*conflict.Definition.Overrides[0].Rates.Input != 4_000_000 {
+		t.Fatal("legacy copy displaced the explicit tier", conflict)
+	}
+}
+
+// Fee fields at either level must not disable the text price or become a
+// rate patch. Real text price errors and incomplete tiers are still invalid.
+func TestV1CatalogProjectsOnlyTextPrices(t *testing.T) {
+	def, issues, ok := parseV1Definition([]byte(`{"input":1,"output":2,"future_fee":3,"tiers":[
+		{"tier":{"type":"context","size":100},"input":4,"output":5,"output_audio":7,"future_fee":9}
+	]}`))
+	if !ok || def.Base.Input != 1_000_000 || len(def.Overrides) != 1 || *def.Overrides[0].Rates.Output != 5_000_000 ||
+		!reflect.DeepEqual(issues, []string{"catalog_cost_ignored", "non_text_cost_ignored"}) {
+		t.Fatalf("definition = %+v, issues = %v, ok = %v", def, issues, ok)
+	}
+	for _, tc := range []struct{ name, cost, issue string }{
+		{"invalid text rate", `{"input":-1,"input_audio":1}`, "invalid_price"},
+		{"audio-only tier", `{"input":1,"output":2,"tiers":[{"tier":{"type":"context","size":100},"output_audio":1}]}`, "invalid_tier_price"},
+		{"invalid modern tiers do not fall back", `{"input":1,"output":2,"tiers":{},"context_over_200k":{"input":3,"output":4}}`, "invalid_tiers"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			def, issues, ok := parseV1Definition([]byte(tc.cost))
+			if ok || def.Base.Input != 0 || !contains(issues, tc.issue) {
+				t.Fatalf("definition = %+v, issues = %v, ok = %v", def, issues, ok)
+			}
+		})
 	}
 }
 
 // Equivalent v1 and v2 catalog prices normalize to the same internal
 // definition; neither source retains provider-specific DTO shapes.
 func TestV1V2EquivalentDefinition(t *testing.T) {
-	v1, err := parseCatalog([]byte(`{"p":{"models":{"m":{"cost":{"input":1.25,"output":2,"cache_read":0.1,"cache_write":0.2}}}}}`), SourceV1)
+	v1, err := parseCatalog([]byte(`{"p":{"models":{"m":{"cost":{"input":1.25,"output":2,"cache_read":0.1,"cache_write":0.2,"input_audio":5}}}}}`), SourceV1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	v2, err := parseCatalog([]byte(`{"p":{"models":{"m":{"canonical_id":"p/m","cost":{"text":{"input":{"price":1.25,"cache":{"read":0.1,"write":0.2}},"output":{"price":2}}}}}}}`), SourceV2)
+	v2, err := parseCatalog([]byte(`{"p":{"models":{"m":{"canonical_id":"p/m","cost":{"text":{"input":{"price":1.25,"cache":{"read":0.1,"write":0.2}},"output":{"price":2}},"audio":{"input":{"price":5}}}}}}}`), SourceV2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !v1[0].Supported || !v2[0].Supported || !reflect.DeepEqual(v1[0].Definition, v2[0].Definition) {
-		t.Fatalf("equivalent definitions differ:\nv1=%+v\nv2=%+v", v1[0].Definition, v2[0].Definition)
+	if !v1[0].Supported || !v2[0].Supported || !reflect.DeepEqual(v1[0].Definition, v2[0].Definition) ||
+		!reflect.DeepEqual(v1[0].SupportIssues, []string{"non_text_cost_ignored"}) || !reflect.DeepEqual(v1[0].SupportIssues, v2[0].SupportIssues) {
+		t.Fatalf("equivalent catalog prices differ:\nv1=%+v\nv2=%+v", v1[0], v2[0])
 	}
 	def := v1[0].Definition
 	if def.Base.Input != 1_250_000 || def.Base.Output != 2_000_000 ||

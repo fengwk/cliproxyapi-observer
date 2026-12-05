@@ -1,0 +1,24 @@
+{
+  "openai": {
+    "models": {
+      "gpt-6-luna": {
+        "canonical_model_id": "openai/gpt-6-luna",
+        "cost": {
+          "input": 0.1, "output": 0.5, "cache_read": 0.01, "cache_write": 0.125,
+          "tiers": [
+            { "input": 0.2, "output": 0.75, "cache_read": 0.02, "cache_write": 0.25, "tier": { "type": "context", "size": 272000 } }
+          ],
+          "context_over_200k": { "input": 0.2, "output": 0.75, "cache_read": 0.02, "cache_write": 0.25 }
+        }
+      }
+    }
+  },
+  "google": {
+    "models": {
+      "gemini-3.8-flash": {
+        "canonical_model_id": "google/gemini-3.8-flash",
+        "cost": { "input": 0.75, "output": 3.75, "cache_read": 0.075, "input_audio": 0.75 }
+      }
+    }
+  }
+}

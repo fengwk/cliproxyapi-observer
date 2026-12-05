@@ -10,8 +10,16 @@ with their original `cost`, nested `tiers`, `context_over_200k` and
 `canonical_model_id` values. The `grok-4.7` evidence includes exact entries
 from `xai`, `opencode-go`, `opencode`, `aihubmix`, `302ai` and `requesty`; their
 differing complete rates (including `cache_write`) are asserted in the tests. Provider `fixture` contains synthetic entries that
-exercise partial rates, explicit zero, an unsupported tier type and the legacy
-`context_over_200k` fallback. The multi-megabyte upstream file is not committed.
+exercise partial rates, explicit zero, an unsupported tier type, and the legacy
+`context_over_200k` fallback and precedence. The multi-megabyte upstream file
+is not committed.
+
+`models.dev.v1.projection.json` keeps the original cost objects and canonical
+IDs for `openai/gpt-6-luna` and `google/gemini-3.8-flash` from the v1 catalog
+inspected on 2026-12-05 UTC (catalog SHA-256
+`d52cbd16cc96e3888d36033ff07ef55b28f1b79ac3a807ec31efa6abb7d88eab`). It checks
+that the exact 272k context tier takes precedence over its legacy alias and
+that audio pricing doesn't block the Gemini text rates.
 
 `models.dev.v2.sample.json` is a hand-extracted subset of
 `https://models.dev/experimental/v2.0/api.json`. It keeps the real v2 shapes

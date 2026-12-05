@@ -7,6 +7,47 @@ import (
 	"time"
 )
 
+// Exercise the v1 refresh and quote paths with the reported models' real
+// catalog prices. Audio is unrelated to the text quote, and the legacy alias
+// must not move the full-prompt boundary from 272k to 200k.
+func TestV1CatalogKeepsTextRatesAndExactContextTier(t *testing.T) {
+	body := loadFixture(t, "models.dev.v1.projection.json")
+	client := mockClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(body)
+	})
+	cfg := DefaultConfig()
+	cfg.Source = SourceV1
+	cfg.Mappings = []Mapping{{Model: "gemini-3.8-flash", Provider: "google", CatalogModel: "gemini-3.8-flash"}}
+	s, err := NewService(cfg, "", client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.Preview([]ModelIdentity{{Model: "gemini-3.8-flash"}})
+	if err != nil || len(items) != 1 {
+		t.Fatalf("preview = %+v, err = %v", items, err)
+	}
+	p := items[0]
+	if !p.PricingSupported || p.Match != matchMapping || p.Source != "auto" ||
+		p.Rates.Input != 750_000 || p.Rates.Output != 3_750_000 || p.Rates.CacheRead != 75_000 ||
+		!contains(p.SupportIssues, "non_text_cost_ignored") {
+		t.Fatalf("gemini preview = %+v", p)
+	}
+
+	for _, tc := range []struct{ input, wantRate, wantCost int64 }{
+		{249_000, 100_000, 24_910}, // 250k including cache reads
+		{271_000, 100_000, 27_110}, // exactly 272k: still base
+		{271_001, 200_000, 54_221},
+	} {
+		q, err := s.Quote("gpt-6-luna", "openai", Tokens{Input: tc.input, CacheRead: 1_000}, time.Time{}, "")
+		if err != nil || q.Source != "auto" || q.Rates.Input != tc.wantRate || q.CostMicroUSD != tc.wantCost || len(q.Definition.Overrides) != 1 {
+			t.Fatalf("at %d input: quote = %+v, err = %v, want rate %d and cost %d µUSD", tc.input, q, err, tc.wantRate, tc.wantCost)
+		}
+	}
+}
+
 // Reproduce the reported mapped-model preview from a fixed public catalog
 // extract, then quote both sides of the published full-prompt boundary. The
 // Batch rule must not halve either ordinary request's cost.

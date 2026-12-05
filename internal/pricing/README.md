@@ -64,19 +64,20 @@ micro-USD, rounding fractional micro-USD upward once after the whole execution.
 Audio rates are outside this API; configure an explicit manual price/rule when
 they matter.
 
-## Context tiers
+## models.dev v1 catalog pricing
 
-Nested `cost.tiers` are parsed only when every tier is a positive, sorted
-`context` threshold with valid rates. The tier object and its metadata use a
-strict schema: unknown pricing dimensions (for example audio rates) or unknown
-tier metadata invalidate the whole tier table instead of being silently
-ignored. Reliable tiers are applied to a quote by the complete prompt size; the
-base rates apply through the first threshold.
-Quotes never flatten a tiered price into the base rate. If the published tier
-shape cannot be represented safely, the entry is `unpriced` with
-`reason: "tiers_unsupported"` and requires a manual override. `Preview` and
-`Snapshot` show the base tier and mark it with `reason: "context_tiers"` because
-they have no invented token context.
+Like v2, v1 imports text-token rates and reports excluded fees. Extra cost
+fields at the base or tier level do not invalidate the text price.
+`cost.tiers` remains strict about tier metadata and text rates: every tier
+must supply valid input and output rates and a distinct, positive `context`
+threshold. Tiers apply in ascending order to the complete prompt size; base
+rates apply through the first threshold. A malformed tier table makes the
+price unusable instead of silently flattening it to the base rate.
+
+`context_over_200k` is a legacy fallback used only when no explicit tier
+exists. models.dev also emits that field for a single tier above 200,000;
+adding it as a second tier would start the higher rate too early. Preview
+and Snapshot show base rates and the imported rules, not a hypothetical quote.
 
 ## Request-body conditions
 

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -154,22 +155,37 @@ func stringField(fields map[string]json.RawMessage, key string) (string, bool, b
 // ---------------------------------------------------------------------------
 // V1 adapter
 
-var v1CostKeys = map[string]bool{
-	"input": true, "output": true, "cache_read": true, "cache_write": true,
-	"reasoning": true, "tiers": true, "context_over_200k": true,
-}
-var v1TierKeys = map[string]bool{
-	"input": true, "output": true, "cache_read": true, "cache_write": true,
-	"reasoning": true, "tier": true,
-}
 var v1TierMetaKeys = map[string]bool{"type": true, "size": true}
+
+// V1 puts unrelated fees alongside the text-token rates rather than in
+// separate objects. Ignore them when reading rates, but expose the exclusion.
+func v1RateIssues(fields map[string]json.RawMessage, structuralKeys ...string) []string {
+	var audio, other bool
+	for key, raw := range fields {
+		switch key {
+		case "input", "output", "cache_read", "cache_write", "reasoning":
+		case "input_audio", "output_audio":
+			audio = audio || !jsonNull(raw)
+		default:
+			other = other || !slices.Contains(structuralKeys, key)
+		}
+	}
+	var issues []string
+	if audio {
+		issues = append(issues, "non_text_cost_ignored")
+	}
+	if other {
+		issues = append(issues, "catalog_cost_ignored")
+	}
+	return issues
+}
 
 func parseV1Definition(raw json.RawMessage) (PricingDefinition, []string, bool) {
 	def := zeroDefinition()
 	if len(raw) == 0 || jsonNull(raw) {
 		return def, nil, true
 	}
-	fields, ok := strictKeys(raw, v1CostKeys)
+	fields, ok := objectFields(raw)
 	if !ok {
 		return def, []string{"invalid_or_unknown_cost_field"}, false
 	}
@@ -183,7 +199,7 @@ func parseV1Definition(raw json.RawMessage) (PricingDefinition, []string, bool) 
 		return zeroDefinition(), tierIssues, false
 	}
 	def.Overrides = tiers
-	return def, tierIssues, true
+	return def, uniqueStrings(append(v1RateIssues(fields, "tiers", "context_over_200k"), tierIssues...)), true
 }
 
 func parseV1Rates(fields map[string]json.RawMessage) (RateSet, bool) {
@@ -210,19 +226,18 @@ func parseV1Rates(fields map[string]json.RawMessage) (RateSet, bool) {
 
 func parseV1Tiers(fields map[string]json.RawMessage) ([]Override, []string, bool) {
 	type tierValue struct {
-		size      int64
-		rates     RateSet
-		hasReason bool
+		size  int64
+		rates RateSet
 	}
 	var tiers []tierValue
-	issues := []string{}
+	var issues []string
 	if raw, ok := fields["tiers"]; ok && !jsonNull(raw) {
 		var elements []json.RawMessage
 		if json.Unmarshal(raw, &elements) != nil || len(elements) > maxTiers {
 			return nil, []string{"invalid_tiers"}, false
 		}
 		for _, element := range elements {
-			elementFields, ok := strictKeys(element, v1TierKeys)
+			elementFields, ok := objectFields(element)
 			if !ok {
 				return nil, []string{"unsupported_tier"}, false
 			}
@@ -242,40 +257,27 @@ func parseV1Tiers(fields map[string]json.RawMessage) ([]Override, []string, bool
 			if err != nil || n <= 0 || n > maxSafe {
 				return nil, []string{"invalid_tier_size"}, false
 			}
-			rates, ok := parseV1Rates(elementFields)
+			rates, ok := parseV1TierRates(elementFields)
 			if !ok {
 				return nil, []string{"invalid_tier_price"}, false
 			}
-			_, hasReason := elementFields["reasoning"]
-			tiers = append(tiers, tierValue{size: n, rates: rates, hasReason: hasReason})
+			issues = append(issues, v1RateIssues(elementFields, "tier")...)
+			tiers = append(tiers, tierValue{size: n, rates: rates})
 		}
 	}
-	if raw, ok := fields["context_over_200k"]; ok && !jsonNull(raw) {
-		legacyFields, ok := strictKeys(raw, map[string]bool{
-			"input": true, "output": true, "cache_read": true, "cache_write": true, "reasoning": true,
-		})
+	// models.dev emits context_over_200k for a single context tier even when
+	// its exact threshold is higher. The legacy field is only a fallback.
+	if raw, ok := fields["context_over_200k"]; len(tiers) == 0 && ok && !jsonNull(raw) {
+		legacyFields, ok := objectFields(raw)
 		if !ok {
 			return nil, []string{"invalid_legacy_tier"}, false
 		}
-		rates, ok := parseV1Rates(legacyFields)
+		rates, ok := parseV1TierRates(legacyFields)
 		if !ok {
 			return nil, []string{"invalid_legacy_tier"}, false
 		}
-		_, hasReason := legacyFields["reasoning"]
-		legacy := tierValue{size: 200000, rates: rates, hasReason: hasReason}
-		duplicate := false
-		for _, tier := range tiers {
-			if tier.size == legacy.size {
-				if !rateSetsEqual(tier.rates, legacy.rates) {
-					return nil, []string{"conflicting_context_tier"}, false
-				}
-				duplicate = true
-				break
-			}
-		}
-		if !duplicate {
-			tiers = append(tiers, legacy)
-		}
+		issues = append(issues, v1RateIssues(legacyFields)...)
+		tiers = append(tiers, tierValue{size: 200000, rates: rates})
 	}
 	sort.Slice(tiers, func(i, j int) bool { return tiers[i].size < tiers[j].size })
 	for i := 1; i < len(tiers); i++ {
@@ -288,11 +290,7 @@ func parseV1Tiers(fields map[string]json.RawMessage) ([]Override, []string, bool
 		patch := RatePatch{
 			Input: int64Ptr(tier.rates.Input), Output: int64Ptr(tier.rates.Output),
 			CacheRead: int64Ptr(tier.rates.CacheRead), CacheWrite: int64Ptr(tier.rates.CacheWrite),
-			ReasoningSet: true,
-		}
-		if tier.hasReason && tier.rates.Reasoning != nil {
-			v := *tier.rates.Reasoning
-			patch.Reasoning = &v
+			ReasoningSet: true, Reasoning: tier.rates.Reasoning,
 		}
 		out = append(out, Override{
 			ID:    "tier-" + strconv.Itoa(i),
@@ -303,13 +301,16 @@ func parseV1Tiers(fields map[string]json.RawMessage) ([]Override, []string, bool
 	return out, issues, true
 }
 
-func int64Ptr(v int64) *int64 { return &v }
-
-func rateSetsEqual(a, b RateSet) bool {
-	return a.Input == b.Input && a.Output == b.Output && a.CacheRead == b.CacheRead && a.CacheWrite == b.CacheWrite &&
-		((a.Reasoning == nil && b.Reasoning == nil) || (a.Reasoning != nil && b.Reasoning != nil && *a.Reasoning == *b.Reasoning)) &&
-		reflectMapEqual(a.CacheWriteByTTL, b.CacheWriteByTTL)
+func parseV1TierRates(fields map[string]json.RawMessage) (RateSet, bool) {
+	// A v1 tier must include both text rates. In particular, an audio-only
+	// object must not become a tier that zeros the model's text rates.
+	if fields["input"] == nil || fields["output"] == nil {
+		return RateSet{}, false
+	}
+	return parseV1Rates(fields)
 }
+
+func int64Ptr(v int64) *int64 { return &v }
 
 func reflectMapEqual(a, b map[int64]int64) bool {
 	if len(a) != len(b) {
